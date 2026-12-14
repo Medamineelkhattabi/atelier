@@ -8,5 +8,5 @@ reports and ideas are very welcome:
 - **Want to use Atelier?** See [docs/LICENSING.md](docs/LICENSING.md).
 - **Security issue?** Follow [SECURITY.md](SECURITY.md); please don't open a public issue with details.
 
-If you have an agreement and are working on the code, read [AGENTS.md](AGENTS.md) first: it gives the commands, the
-hard rules and the conventions, for people and coding agents alike.
+If you have an agreement and are working on the code, read [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) first: it gives the
+commands, the hard rules and the conventions.

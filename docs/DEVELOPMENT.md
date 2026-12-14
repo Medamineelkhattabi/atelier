@@ -2,7 +2,7 @@
 
 Atelier runs a team of AI agents on the owner's projects (backend in `backend/pae`, web UI in `frontend/`, agent
 definitions in `agents/`, eval suites in `evals/`, project templates in `templates/`). Status and evidence:
-`docs/STATUS.md`. These instructions apply to any coding agent working in this repository.
+`docs/STATUS.md`. These notes apply to anyone working on the code.
 
 ## Commands
 - Backend tests: `cd backend && .venv/Scripts/python -m pytest` (test doubles only, no model cost)
@@ -31,4 +31,3 @@ definitions in `agents/`, eval suites in `evals/`, project templates in `templat
 - Python 3.12, FastAPI, SQLAlchemy; Alembic migration for every schema change (`pae/migrations`).
 - New tools: Pydantic args, `resolve_path` for paths, `ToolError` for refusals, tests in `tests/test_tools.py`.
 - LF line endings (enforced by `.gitattributes`). Docs short and current.
-- Commit messages and pull requests carry no AI attribution: no co-author line, no "generated with" line.
