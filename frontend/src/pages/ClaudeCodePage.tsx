@@ -1,8 +1,9 @@
-// Claude Code: the sessions the owner starts in Claude Code itself (the Claude app or `claude` in a
-// terminal), newest first. Read-only: Atelier shows them, it does not control them. The search lives
-// in the address bar (?q=…), the project comes from the top bar.
+// Personal coding agent: the sessions the owner starts in Claude Code itself (the Claude app or `claude` in a
+// terminal). Working sessions first under "Live now", with what each is doing and for how long; then the
+// others, grouped by project (or folder), newest first. Read-only: Atelier shows them, it does not control
+// them. The search lives in the address bar (?q=…), the project comes from the top bar.
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { Search, SquareTerminal } from 'lucide-react';
@@ -10,8 +11,8 @@ import { listClaudeSessions } from '../api/endpoints';
 import { qk } from '../api/keys';
 import type { ClaudeSession, ClaudeSessionListParams } from '../api/types';
 import { Page } from '../components/Page';
-import { Button, EmptyState, ErrorState, Input, LoadingState, Spinner } from '../components/ui';
-import { LinesChanged, SessionStatusBadge, SourceBadge, sessionPlace } from '../features/claude/sessionParts';
+import { Badge, Button, EmptyState, ErrorState, Input, LoadingState, Spinner } from '../components/ui';
+import { LinesChanged, LiveDot, LiveTimer, SessionStatusBadge, SourceBadge, activityText, sessionPlace } from '../features/claude/sessionParts';
 import { ProjectFilterNote, useProjectSelection } from '../features/projects/ProjectContext';
 import { cx } from '../lib/cx';
 import { formatDateTime, formatRelative, truncate } from '../lib/format';
@@ -68,9 +69,12 @@ export function ClaudeCodePage() {
   const first = sessions.data?.pages[0];
   const total = first?.total ?? 0;
   const now = useNow(15_000);
+  // Working sessions once, under "Live now"; the others by project or folder (the API sends them newest first).
+  const live = useMemo(() => items.filter((session) => session.status === 'working'), [items]);
+  const groups = useMemo(() => groupSessions(items.filter((session) => session.status !== 'working')), [items]);
 
   return (
-    <Page title="Claude Code" description="Every session you start in Claude Code, read-only.">
+    <Page title="Personal coding agent" description="Every session of your coding agent, Claude Code, as it happens. Read-only.">
       <div className="mx-auto max-w-5xl space-y-4">
         <ProjectFilterNote />
         <div className="flex flex-wrap items-center gap-3">
@@ -87,7 +91,7 @@ export function ClaudeCodePage() {
         {sessions.isPending ? (
           <LoadingState label="Loading your sessions…" />
         ) : sessions.isError ? (
-          <ErrorState error={sessions.error} title="Your Claude Code sessions could not be loaded." onRetry={() => void sessions.refetch()} />
+          <ErrorState error={sessions.error} title="Your sessions could not be loaded." onRetry={() => void sessions.refetch()} />
         ) : first && !first.available ? (
           <Box>
             <EmptyState icon={<SquareTerminal className="h-5 w-5" aria-hidden />} title="Claude Code's sessions folder was not found on this PC." />
@@ -110,7 +114,7 @@ export function ClaudeCodePage() {
                 }
               />
             ) : (
-              <EmptyState icon={<SquareTerminal className="h-5 w-5" aria-hidden />} title="No Claude Code session yet." />
+              <EmptyState icon={<SquareTerminal className="h-5 w-5" aria-hidden />} title="No session yet." />
             )}
           </Box>
         ) : (
@@ -119,11 +123,10 @@ export function ClaudeCodePage() {
               {total === 1 ? '1 session' : `${total} sessions`}
               {items.length < total && `, showing the newest ${items.length}`}
             </p>
-            <ul className="divide-y divide-zinc-100 overflow-hidden rounded-lg border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
-              {items.map((session) => (
-                <SessionRow key={session.id} session={session} now={now} />
-              ))}
-            </ul>
+            {live.length > 0 && <SessionSection title="Live now" sessions={live} now={now} />}
+            {groups.map((group) => (
+              <SessionSection key={group.name} title={group.name} sessions={group.sessions} now={now} />
+            ))}
             {sessions.hasNextPage && (
               <div className="flex justify-center">
                 <Button onClick={() => void sessions.fetchNextPage()} loading={sessions.isFetchingNextPage}>
@@ -135,6 +138,39 @@ export function ClaudeCodePage() {
         )}
       </div>
     </Page>
+  );
+}
+
+/** Sessions by their group (project, else folder), in the order the groups first appear (newest first). */
+function groupSessions(sessions: ClaudeSession[]): { name: string; sessions: ClaudeSession[] }[] {
+  const groups = new Map<string, ClaudeSession[]>();
+  for (const session of sessions) {
+    const name = session.group || sessionPlace(session) || 'Other folders';
+    const list = groups.get(name);
+    if (list) list.push(session);
+    else groups.set(name, [session]);
+  }
+  return [...groups.entries()].map(([name, list]) => ({ name, sessions: list }));
+}
+
+function SessionSection({ title, sessions, now }: { title: string; sessions: ClaudeSession[]; now: number }) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="space-y-1.5">
+      <div className="flex items-center gap-2">
+        <h2 id={headingId} className="min-w-0 break-words text-sm font-semibold text-zinc-800 dark:text-zinc-100">
+          {title}
+        </h2>
+        <Badge tone="gray" title={sessions.length === 1 ? '1 session' : `${sessions.length} sessions`}>
+          {sessions.length}
+        </Badge>
+      </div>
+      <ul className="divide-y divide-zinc-100 overflow-hidden rounded-lg border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+        {sessions.map((session) => (
+          <SessionRow key={session.id} session={session} now={now} />
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -156,18 +192,32 @@ function lastPromptLine(session: ClaudeSession): string | null {
 function SessionRow({ session, now }: { session: ClaudeSession; now: number }) {
   const place = sessionPlace(session);
   const prompt = lastPromptLine(session);
+  const working = session.status === 'working';
   return (
     <li className="relative flex flex-wrap items-start gap-x-3 gap-y-1.5 px-4 py-2.5 hover:bg-zinc-50 focus-within:bg-zinc-50 dark:hover:bg-zinc-800/40 dark:focus-within:bg-zinc-800/40">
       <div className="min-w-0 flex-1 basis-56">
-        <Link
-          to={`/claude-code/${encodeURIComponent(session.id)}`}
-          className={cx(
-            'line-clamp-2 break-words text-sm font-medium text-zinc-900 dark:text-zinc-100',
-            'after:absolute after:inset-0 after:rounded-md focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent-500',
+        <div className="flex items-baseline gap-2">
+          {working && (
+            <span className="relative -top-px">
+              <LiveDot />
+            </span>
           )}
-        >
-          {session.title || 'Session without a title'}
-        </Link>
+          <Link
+            to={`/coding-agent/${encodeURIComponent(session.id)}`}
+            className={cx(
+              'line-clamp-2 min-w-0 break-words text-sm font-medium text-zinc-900 dark:text-zinc-100',
+              'after:absolute after:inset-0 after:rounded-md focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent-500',
+            )}
+          >
+            {session.title || 'Session without a title'}
+          </Link>
+        </div>
+        {working && session.activity && (
+          <p className="mt-0.5 flex min-w-0 items-center gap-2 text-sm text-emerald-800 dark:text-emerald-300">
+            <span className="min-w-0 truncate">{activityText(session.activity)}</span>
+            <LiveTimer since={session.activity.since} />
+          </p>
+        )}
         {prompt && <p className="mt-0.5 truncate text-sm text-zinc-600 dark:text-zinc-400">{prompt}</p>}
         <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
           {place && (

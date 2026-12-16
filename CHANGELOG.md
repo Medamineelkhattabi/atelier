@@ -2,9 +2,9 @@
 
 ## 2026-12-16
 
-- **Your Claude Code sessions in Atelier.** Every session you start in Claude Code (desktop app or terminal) shows
-  on the new Claude Code page, live and read-only, filed under its project: prompts, replies, actions, files
-  changed.
+- **Your personal coding agent in Atelier.** Every session you start in Claude Code (desktop app or terminal) shows
+  on the new Personal coding agent page, live and read-only, filed under its project, with the same Steps and
+  Detailed map views as an Atelier task: one step per request, a branch per helper, files changed.
 - **Hand-offs from Claude Code.** Claude Code can list Atelier's projects and give a task to its team. The task is
   filed under the project that owns the folder, so that project's notes and private folders apply.
 

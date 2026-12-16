@@ -981,6 +981,19 @@ export interface ClaudeSession {
   model: string | null;
   lines_added: number | null;
   lines_removed: number | null;
+  /** Where the list groups it: the Atelier project name, else the folder's last part, else "Other folders". */
+  group: string;
+  /** What the session is doing now (only meaningful while status is "working"). */
+  activity: ClaudeSessionActivity | null;
+}
+
+/** The current activity of a working session. */
+export interface ClaudeSessionActivity {
+  /** tool: an action (text is a past-tense summary, e.g. "Ran pytest -q"); thinking; answered (text: the answer, shortened). */
+  state: 'tool' | 'thinking' | 'answered';
+  text: string;
+  /** When this activity started. */
+  since: string | null;
 }
 
 export interface ClaudeSessionList {
@@ -1022,6 +1035,16 @@ export interface ClaudeSessionDetail {
   truncated: boolean;
   /** Files the session edited or created (paths as Claude Code gave them). */
   files_changed: string[];
+}
+
+/**
+ * GET /api/claude-sessions/{id}/graph: the session drawn like a task's graph. Root = the session, one task node per
+ * typed request (chained), a chain of action nodes under each of the newest requests, helper nodes, and the
+ * latest answer as the result node.
+ */
+export interface ClaudeSessionGraph extends ExecutionGraph {
+  /** true when earlier requests of a very long session are not in it. */
+  truncated: boolean;
 }
 
 // ------------------------------------------------------------------ evals

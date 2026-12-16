@@ -1,37 +1,81 @@
-// One Claude Code session, read-only: what the owner typed, Claude's answers and each tool it used,
-// oldest first. It runs in Claude Code, not in Atelier: no approvals, no stop button. While it works
-// the page refreshes every 3 s without moving what is on screen.
+// One session of the personal coding agent (Claude Code), read-only. While it works, a "Now" panel says what it is
+// doing and for how long, with its last actions. Two views, like the Live Workspace: Steps (what the owner typed,
+// Claude's answers and each tool it used, oldest first, grouped by request) and Detailed map (the session as a
+// graph: requests in a row, each one's actions flowing down from it). It runs in Claude Code, not in Atelier: no
+// approvals, no stop button. While it works the page refreshes (steps every 3 s, map every 2 s) without moving
+// what is on screen.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { CircleX, SquareTerminal } from 'lucide-react';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { Check, CircleX, LoaderCircle, SquareTerminal } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { getClaudeSession } from '../api/endpoints';
+import { getClaudeSession, getClaudeSessionGraph } from '../api/endpoints';
 import { qk } from '../api/keys';
-import type { ClaudeSessionItem } from '../api/types';
+import type { ClaudeSession, ClaudeSessionGraph, ClaudeSessionItem, TaskGraphNode } from '../api/types';
 import { Page } from '../components/Page';
 import { Badge, ButtonLink, CodeBlock, Disclosure, EmptyState, ErrorState, JsonBlock, LoadingState, Mono } from '../components/ui';
-import { LinesChanged, SessionStatusBadge, SourceBadge } from '../features/claude/sessionParts';
+import { LinesChanged, LiveTimer, SessionStatusBadge, SourceBadge, activityText } from '../features/claude/sessionParts';
+import { sessionRoles } from '../features/workspace/graphText';
+import { MapView } from '../features/workspace/MapView';
+import { ViewSwitch, type WorkspaceView } from '../features/workspace/TaskHeader';
 import { formatDateTime, formatRelative, formatTime } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Markdown } from '../lib/markdown';
 
-const BACK = { to: '/claude-code', label: 'Claude Code' };
+const BACK = { to: '/coding-agent', label: 'Personal coding agent' };
+
+/** The chosen view, remembered per browser (apart from the Live Workspace's). */
+export const SESSION_VIEW_STORAGE_KEY = 'pae.coding-agent.view';
+
+function initialView(): WorkspaceView {
+  try {
+    if (window.localStorage.getItem(SESSION_VIEW_STORAGE_KEY) !== 'map') return 'steps';
+    // Small screens show the steps first, whatever was chosen on a large one.
+    return typeof window.matchMedia !== 'function' || window.matchMedia('(min-width: 1024px)').matches ? 'map' : 'steps';
+  } catch {
+    return 'steps';
+  }
+}
+
+function storeView(view: WorkspaceView): void {
+  try {
+    window.localStorage.setItem(SESSION_VIEW_STORAGE_KEY, view);
+  } catch {
+    // Storage unavailable: the choice lasts for this page only.
+  }
+}
 
 export function ClaudeSessionPage() {
   const { sessionId = '' } = useParams();
+  return <SessionScreen key={sessionId} sessionId={sessionId} />;
+}
+
+function SessionScreen({ sessionId }: { sessionId: string }) {
   const query = useQuery({
     queryKey: qk.claudeSession(sessionId),
     queryFn: () => getClaudeSession(sessionId),
     enabled: !!sessionId,
     refetchInterval: (q) => (q.state.data?.session.status === 'working' ? 3_000 : false),
   });
+  const [view, setView] = useState<WorkspaceView>(initialView);
+  const changeView = (next: WorkspaceView) => {
+    setView(next);
+    storeView(next);
+  };
+  const [selected, setSelected] = useState<string | null>(null);
+  const working = query.data?.session.status === 'working';
+  const graphQuery = useQuery({
+    queryKey: qk.claudeSessionGraph(sessionId),
+    queryFn: () => getClaudeSessionGraph(sessionId),
+    enabled: !!sessionId && view === 'map' && query.isSuccess,
+    refetchInterval: (q) => (working || q.state.data?.status === 'running' ? 2_000 : false),
+  });
   const now = useNow(15_000);
 
   if (query.isPending) {
     return (
-      <Page title="Claude Code" back={BACK}>
+      <Page title="Personal coding agent" back={BACK}>
         <LoadingState label="Loading the session…" />
       </Page>
     );
@@ -39,7 +83,7 @@ export function ClaudeSessionPage() {
   if (query.isError) {
     const notFound = query.error instanceof ApiError && query.error.status === 404;
     return (
-      <Page title="Claude Code" back={BACK}>
+      <Page title="Personal coding agent" back={BACK}>
         {notFound ? (
           <EmptyState
             icon={<SquareTerminal className="h-5 w-5" aria-hidden />}
@@ -54,76 +98,186 @@ export function ClaudeSessionPage() {
   }
 
   const { session, items, truncated, files_changed: files } = query.data;
+  const map = view === 'map';
   return (
     <Page
-      title={session.title || 'Claude Code session'}
-      documentTitle={`${session.title || 'Session'} · Claude Code`}
+      wide={map}
+      title={session.title || 'Session without a title'}
+      documentTitle={`${session.title || 'Session'} · Personal coding agent`}
       back={BACK}
       description="Read-only: this session runs in Claude Code, not in Atelier."
     >
-      <div className="mx-auto max-w-4xl space-y-4">
-        <section aria-label="About this session" className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <SessionStatusBadge status={session.status} />
-            <SourceBadge source={session.source} />
-            {session.project_name && (
-              <Badge tone="accent" title="The Atelier project that owns this folder">
-                {session.project_name}
-              </Badge>
+      <div className={map ? 'space-y-4' : 'mx-auto max-w-4xl space-y-4'}>
+        <div className="max-w-4xl space-y-4">
+          <NowPanel session={session} items={items} />
+
+          <section aria-label="About this session" className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <SessionStatusBadge status={session.status} />
+              <SourceBadge source={session.source} />
+              {session.project_name && (
+                <Badge tone="accent" title="The Atelier project that owns this folder">
+                  {session.project_name}
+                </Badge>
+              )}
+            </div>
+            {session.folder && (
+              <p className="break-all text-zinc-700 dark:text-zinc-300">
+                <Mono>{session.folder}</Mono>
+              </p>
             )}
-          </div>
-          {session.folder && (
-            <p className="break-all text-zinc-700 dark:text-zinc-300">
-              <Mono>{session.folder}</Mono>
+            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+              {session.started_at && (
+                <span>
+                  Started {formatDateTime(session.started_at)}
+                  <span aria-hidden> ·</span>
+                </span>
+              )}
+              <span>
+                Last activity{' '}
+                <time dateTime={session.updated_at} title={formatDateTime(session.updated_at)}>
+                  {formatRelative(session.updated_at, now)}
+                </time>
+              </span>
+              {session.model && (
+                <span>
+                  <span aria-hidden>· </span>
+                  {session.model}
+                </span>
+              )}
+              {(session.lines_added !== null || session.lines_removed !== null) && (
+                <span>
+                  <span aria-hidden>· </span>
+                  <LinesChanged added={session.lines_added} removed={session.lines_removed} />
+                </span>
+              )}
             </p>
+          </section>
+
+          {files.length > 0 && (
+            <Disclosure summary={`Files changed (${files.length})`}>
+              <ul aria-label="Files changed" className="space-y-0.5 rounded-md border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+                {files.map((file) => (
+                  <li key={file} className="break-all text-zinc-700 dark:text-zinc-300">
+                    <Mono>{file}</Mono>
+                  </li>
+                ))}
+              </ul>
+            </Disclosure>
           )}
-          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-            {session.started_at && (
-              <span>
-                Started {formatDateTime(session.started_at)}
-                <span aria-hidden> ·</span>
-              </span>
-            )}
-            <span>
-              Last activity{' '}
-              <time dateTime={session.updated_at} title={formatDateTime(session.updated_at)}>
-                {formatRelative(session.updated_at, now)}
-              </time>
-            </span>
-            {session.model && (
-              <span>
-                <span aria-hidden>· </span>
-                {session.model}
-              </span>
-            )}
-            {(session.lines_added !== null || session.lines_removed !== null) && (
-              <span>
-                <span aria-hidden>· </span>
-                <LinesChanged added={session.lines_added} removed={session.lines_removed} />
-              </span>
-            )}
-          </p>
-        </section>
 
-        {files.length > 0 && (
-          <Disclosure summary={`Files changed (${files.length})`}>
-            <ul aria-label="Files changed" className="space-y-0.5 rounded-md border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-              {files.map((file) => (
-                <li key={file} className="break-all text-zinc-700 dark:text-zinc-300">
-                  <Mono>{file}</Mono>
-                </li>
-              ))}
-            </ul>
-          </Disclosure>
-        )}
+          <ViewSwitch view={view} onChange={changeView} />
+        </div>
 
-        <SessionTimeline items={items} truncated={truncated} />
+        {map ? <SessionMap query={graphQuery} selected={selected} onSelectedChange={setSelected} /> : <SessionTimeline items={items} truncated={truncated} />}
       </div>
     </Page>
   );
 }
 
-// ------------------------------------------------------------------ timeline
+// ------------------------------------------------------------------ now (while it works)
+
+type ToolEntry = Extract<ClaudeSessionItem, { kind: 'tool' }>;
+
+/** Like Claude Code's own status line: what it is doing now, for how long, and its last 5 actions. */
+function NowPanel({ session, items }: { session: ClaudeSession; items: ClaudeSessionItem[] }) {
+  const headingId = useId();
+  if (session.status !== 'working') return null;
+  const activity = session.activity;
+  const text = activity ? activityText(activity, { withNow: false }) : 'Working…';
+  const tools = items.filter((item): item is ToolEntry => item.kind === 'tool').slice(-5);
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2.5 dark:border-emerald-900 dark:bg-emerald-950/30"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <LoaderCircle className="h-4 w-4 shrink-0 animate-spin text-emerald-600 dark:text-emerald-400" aria-hidden />
+        <h2 id={headingId} className="shrink-0 text-sm font-semibold text-emerald-900 dark:text-emerald-100">
+          Now
+        </h2>
+        <p className="min-w-0 flex-1 truncate text-sm text-zinc-800 dark:text-zinc-200" title={text}>
+          {text}
+        </p>
+        {activity?.since && <LiveTimer since={activity.since} />}
+      </div>
+      {tools.length > 0 && (
+        <ol aria-label="Last actions" className="mt-2 space-y-0.5 pl-6">
+          {tools.map((tool) => (
+            <li key={tool.id} className="flex min-w-0 items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+              <ActionMark state={tool.is_error ? 'failed' : tool.output === null ? 'running' : 'done'} />
+              <Mono className="min-w-0 truncate">{tool.summary || tool.name}</Mono>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function ActionMark({ state }: { state: 'running' | 'done' | 'failed' }) {
+  if (state === 'running') {
+    return (
+      <span className="inline-flex shrink-0 text-blue-600 dark:text-blue-400" title="Running">
+        <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden />
+        <span className="sr-only">running</span>
+      </span>
+    );
+  }
+  if (state === 'failed') {
+    return (
+      <span className="inline-flex shrink-0 text-red-600 dark:text-red-400" title="Failed">
+        <CircleX className="h-3.5 w-3.5" aria-hidden />
+        <span className="sr-only">failed</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 text-emerald-600 dark:text-emerald-400" title="Done">
+      <Check className="h-3.5 w-3.5" aria-hidden />
+      <span className="sr-only">done</span>
+    </span>
+  );
+}
+
+// ------------------------------------------------------------------ detailed map
+
+/** The box happening right now: the running action (or helper) of the running request, else that request. */
+export function liveNodeOf(graph: ClaudeSessionGraph): string | null {
+  const roles = sessionRoles(graph);
+  const running = graph.nodes.filter((n): n is TaskGraphNode => n.kind === 'task' && n.status === 'running');
+  const action = [...running].reverse().find((n) => roles.get(n.id) !== 'request');
+  return (action ?? running[running.length - 1])?.id ?? null;
+}
+
+function SessionMap({
+  query,
+  selected,
+  onSelectedChange,
+}: {
+  query: UseQueryResult<ClaudeSessionGraph>;
+  selected: string | null;
+  onSelectedChange: (id: string | null) => void;
+}) {
+  const graph = query.data;
+  const liveId = useMemo(() => (graph ? liveNodeOf(graph) : null), [graph]);
+  // A failed refresh keeps the map already shown; the next refresh tries again.
+  if (!graph) {
+    return query.isError ? (
+      <ErrorState error={query.error} title="The map of this session could not be loaded." onRetry={() => void query.refetch()} />
+    ) : (
+      <LoadingState label="Loading the map…" />
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {graph.truncated && <p className="text-xs text-zinc-500 dark:text-zinc-400">Earlier requests of this long session are not on the map.</p>}
+      <MapView graph={graph} selected={selected} onSelectedChange={onSelectedChange} source="session" liveId={liveId} />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ steps, grouped by request
 
 /** Keys that stay the same across refreshes, even when the oldest items leave a long session's window. */
 function itemKeys(items: ClaudeSessionItem[]): string[] {
@@ -136,26 +290,73 @@ function itemKeys(items: ClaudeSessionItem[]): string[] {
   });
 }
 
+interface RequestGroup {
+  key: string;
+  /** 1 for the first typed prompt shown; null for items shown before any prompt (the start of a long session left out). */
+  number: number | null;
+  entries: { item: ClaudeSessionItem; key: string }[];
+}
+
+/** Each typed prompt starts a request; its replies and tool uses follow it. */
+export function groupByRequest(items: ClaudeSessionItem[], keys: string[] = itemKeys(items)): RequestGroup[] {
+  const groups: RequestGroup[] = [];
+  let number = 0;
+  items.forEach((item, index) => {
+    const key = keys[index]!;
+    if (item.kind === 'prompt') {
+      number += 1;
+      groups.push({ key, number, entries: [] });
+    } else if (groups.length === 0) {
+      groups.push({ key, number: null, entries: [] });
+    }
+    groups[groups.length - 1]!.entries.push({ item, key });
+  });
+  return groups;
+}
+
 function SessionTimeline({ items, truncated }: { items: ClaudeSessionItem[]; truncated: boolean }) {
   const listRef = useRef<HTMLOListElement>(null);
   useScrollAnchor(listRef, items);
-  const keys = itemKeys(items);
+  const groups = groupByRequest(items);
   return (
     <div className="space-y-3">
-      {truncated && <p className="text-xs text-zinc-500 dark:text-zinc-400">Earlier steps of this long session are not shown.</p>}
+      {truncated && (
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
+          Earlier steps of this long session are not shown. Requests are counted from the first one shown.
+        </p>
+      )}
       {items.length === 0 ? (
         <p className="text-sm text-zinc-500 dark:text-zinc-400">Nothing in this session yet.</p>
       ) : (
         // The browser's own scroll anchoring is off here: useScrollAnchor does it, once.
-        <ol ref={listRef} aria-label="Session" className="space-y-3" style={{ overflowAnchor: 'none' }}>
-          {items.map((item, index) => (
-            <li key={keys[index]} data-key={keys[index]}>
-              {item.kind === 'prompt' ? <PromptItem text={item.text} at={item.at} /> : item.kind === 'reply' ? <ReplyItem text={item.text} at={item.at} /> : <ToolItem item={item} />}
+        <ol ref={listRef} aria-label="Session" className="space-y-6" style={{ overflowAnchor: 'none' }}>
+          {groups.map((group) => (
+            <li key={group.key}>
+              <RequestSection group={group} />
             </li>
           ))}
         </ol>
       )}
     </div>
+  );
+}
+
+function RequestSection({ group }: { group: RequestGroup }) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId}>
+      <h2 id={headingId} className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+        <span>{group.number === null ? 'Earlier request (its start is not shown)' : `Request ${group.number}`}</span>
+        <span aria-hidden className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+      </h2>
+      <ol aria-labelledby={headingId} className="space-y-3">
+        {group.entries.map(({ item, key }) => (
+          <li key={key} data-key={key}>
+            {item.kind === 'prompt' ? <PromptItem text={item.text} at={item.at} /> : item.kind === 'reply' ? <ReplyItem text={item.text} at={item.at} /> : <ToolItem item={item} />}
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 
@@ -230,8 +431,8 @@ function ToolItem({ item }: { item: Extract<ClaudeSessionItem, { kind: 'tool' }>
 
 /**
  * Keeps what the owner is reading in place when the list changes under it (a refresh, or the oldest
- * items of a long session leaving the window): remembers the first item on screen and where it was,
- * and after each change scrolls by however much that item moved.
+ * items of a long session leaving the window): remembers the first item on screen (an element with
+ * data-key) and where it was, and after each change scrolls by however much that item moved.
  */
 function useScrollAnchor(listRef: RefObject<HTMLElement>, version: unknown) {
   const anchor = useRef<{ key: string; top: number } | null>(null);
@@ -240,7 +441,7 @@ function useScrollAnchor(listRef: RefObject<HTMLElement>, version: unknown) {
     const list = listRef.current;
     anchor.current = null;
     if (!list) return;
-    for (const child of Array.from(list.children) as HTMLElement[]) {
+    for (const child of Array.from(list.querySelectorAll<HTMLElement>('[data-key]'))) {
       const rect = child.getBoundingClientRect();
       if (rect.bottom > 0) {
         anchor.current = { key: child.dataset.key ?? '', top: rect.top };
@@ -262,7 +463,7 @@ function useScrollAnchor(listRef: RefObject<HTMLElement>, version: unknown) {
     const list = listRef.current;
     const previous = anchor.current;
     if (list && previous?.key) {
-      const element = (Array.from(list.children) as HTMLElement[]).find((child) => child.dataset.key === previous.key);
+      const element = Array.from(list.querySelectorAll<HTMLElement>('[data-key]')).find((child) => child.dataset.key === previous.key);
       const moved = element ? element.getBoundingClientRect().top - previous.top : 0;
       if (Math.abs(moved) >= 1) window.scrollBy(0, moved);
     }

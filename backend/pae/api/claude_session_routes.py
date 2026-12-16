@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import PureWindowsPath
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -19,6 +20,9 @@ def _public(summary, projects: list[dict]) -> dict:
     project = owning_project(summary.folder, projects)
     data["project_id"] = project["id"] if project else None
     data["project_name"] = project["name"] if project else None
+    # The list is shown by project: the Atelier project, else the folder's own name.
+    folder_name = PureWindowsPath(summary.folder).name if summary.folder else ""
+    data["group"] = project["name"] if project else (folder_name or "Other folders")
     return data
 
 
@@ -43,6 +47,7 @@ def list_sessions(
     projects = plat.projects.list(False)
     items = [_public(s, projects) for path in sessions.files() if (s := sessions.summary(path))]
     items.sort(key=_when, reverse=True)
+    items.sort(key=lambda item: item["status"] != "working")  # live sessions first (the sort keeps the order)
     working = sum(1 for item in items if item["status"] == "working")
     if project_id:
         items = [item for item in items if item["project_id"] == project_id]
@@ -56,6 +61,19 @@ def list_sessions(
         "working": working,
         "available": sessions.available,
     }
+
+
+@router.get("/claude-sessions/{session_id}/graph")
+def get_session_graph(session_id: str, request: Request, identity: dict = Auth) -> dict:
+    """The session as an execution graph, the same shape as an Atelier task's detailed map."""
+    plat = platform(request)
+    path = plat.claude_sessions.find(session_id)
+    summary = plat.claude_sessions.summary(path) if path else None
+    project = owning_project(summary.folder, plat.projects.list(False)) if summary else None
+    graph = plat.claude_sessions.graph(session_id, project["id"] if project else None)
+    if graph is None:
+        raise HTTPException(status_code=404, detail="no such Claude Code session")
+    return graph
 
 
 @router.get("/claude-sessions/{session_id}")

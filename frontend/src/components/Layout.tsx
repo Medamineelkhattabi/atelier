@@ -51,7 +51,13 @@ export const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/', label: 'Home', icon: Home, end: true, hint: 'Ask for something, and see what needs you' },
       { to: '/workspace', label: 'Live Workspace', icon: Workflow, hint: 'Watch your AI team work on a task, step by step' },
       { to: '/work', label: 'My Work', icon: ClipboardList, hint: 'Everything you asked for, with its results' },
-      { to: '/claude-code', label: 'Claude Code', icon: SquareTerminal, badge: 'claude', hint: 'Your Claude Code sessions, as they happen' },
+      {
+        to: '/coding-agent',
+        label: 'Personal coding agent',
+        icon: SquareTerminal,
+        badge: 'claude',
+        hint: "Your coding agent's sessions (Claude Code), as they happen",
+      },
       { to: '/approvals', label: 'Approvals', icon: ShieldQuestion, badge: 'approvals', hint: 'Actions waiting for your decision' },
     ],
   },
@@ -80,7 +86,7 @@ function usePendingApprovals(): number {
   return query.data?.items.length ?? 0;
 }
 
-/** Claude Code sessions with activity in the last 2 minutes (a light list call: only the count is used). */
+/** Coding agent (Claude Code) sessions with activity in the last 2 minutes (a light list call: only the count is used). */
 function useWorkingClaudeSessions(): number {
   const params = { limit: 1 };
   const query = useQuery({
@@ -149,7 +155,7 @@ function Sidebar({ pending, working, stream, onNavigate }: { pending: number; wo
                     {item.badge === 'claude' && working > 0 && (
                       <span
                         className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[0.7rem] font-semibold leading-none tabular-nums text-white"
-                        aria-label={working === 1 ? '1 Claude Code session working' : `${working} Claude Code sessions working`}
+                        aria-label={working === 1 ? '1 session working' : `${working} sessions working`}
                       >
                         {working}
                       </span>

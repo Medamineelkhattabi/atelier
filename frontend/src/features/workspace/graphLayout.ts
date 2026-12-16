@@ -6,6 +6,9 @@
 // - Nested plans (a task whose agent itself planned) become sub-lanes: a grouped band placed
 //   below, indented under the task that planned it, laid out with the same rules.
 // - Approval gates sit right under the node they belong to; the space is reserved in its column.
+// - Option `subLanes: 'stacked'` (a coding agent session): each sub-lane hangs straight under the node that
+//   started it, its boxes top to bottom in order (a request's chain of actions, or its helpers), one column per
+//   parent, so every request's actions flow down from it.
 // Nothing here invents a node or an edge: it only positions what the API returned.
 
 import type { ApprovalGraphNode, ExecutionGraph, GraphEdge, GraphNode, TaskGraphNode } from '../../api/types';
@@ -117,7 +120,13 @@ interface Cell {
   cell: number;
 }
 
-export function layoutGraph(graph: Pick<ExecutionGraph, 'nodes' | 'edges'>): GraphLayout {
+export interface LayoutOptions {
+  /** 'bands' (default): sub-plans as bands below the main lane, laid out left to right.
+   *  'stacked': each sub-lane straight under its parent, top to bottom. */
+  subLanes?: 'bands' | 'stacked';
+}
+
+export function layoutGraph(graph: Pick<ExecutionGraph, 'nodes' | 'edges'>, options: LayoutOptions = {}): GraphLayout {
   // First occurrence wins if the API ever repeats an id.
   const nodes: GraphNode[] = [];
   const known = new Map<string, GraphNode>();
@@ -262,6 +271,34 @@ export function layoutGraph(graph: Pick<ExecutionGraph, 'nodes' | 'edges'>): Gra
   // ---------------------------------------------------------------- sub-lanes, depth first
   const lanes: PositionedLane[] = [];
   let cursorY = L.padding + mainHeight + L.laneGap;
+
+  /** Stacked: one column per main-lane parent; each sub-lane (and the sub-lanes of its boxes) below the last one. */
+  const columnBottom = new Map<number, number>();
+  const placeStackedUnder = (parentIds: string[], depth: number, columnX?: number) => {
+    for (const parentId of parentIds) {
+      for (const laneId of lanesOfParent.get(parentId) ?? []) {
+        const parent = positioned.get(parentId);
+        if (!parent) continue;
+        const ids = displayOrder(columnsOf(laneTasks.get(laneId)!));
+        const cells = ids.map((id) => cellOf(taskById.get(id)!));
+        const nodeX = columnX ?? parent.x;
+        const x = nodeX - L.lanePadding;
+        const y = columnBottom.get(nodeX) ?? cursorY;
+        const width = L.taskWidth + L.lanePadding * 2;
+        const height = L.laneHeader + L.lanePadding * 2 + columnHeight(cells);
+        let nodeY = y + L.laneHeader + L.lanePadding;
+        cells.forEach((c, row) => {
+          positioned.set(c.node.id, { id: c.node.id, kind: c.node.kind, node: c.node, x: nodeX, y: nodeY, width: c.width, height: c.height, lane: laneId, column: 0, row });
+          nodeY += c.cell + L.rowGap;
+        });
+        const meta = laneMeta.get(laneId)!;
+        lanes.push({ id: laneId, parentId: meta.parentId, planId: meta.planId, depth, x, y, width, height, taskIds: ids });
+        columnBottom.set(nodeX, y + height + L.laneGap);
+        placeStackedUnder(ids, depth + 1, nodeX);
+      }
+    }
+  };
+
   const placeLanesUnder = (parentIds: string[], depth: number) => {
     for (const parentId of parentIds) {
       for (const laneId of lanesOfParent.get(parentId) ?? []) {
@@ -282,7 +319,8 @@ export function layoutGraph(graph: Pick<ExecutionGraph, 'nodes' | 'edges'>): Gra
       }
     }
   };
-  placeLanesUnder(displayOrder(mainColumns), 1);
+  if (options.subLanes === 'stacked') placeStackedUnder(displayOrder(mainColumns), 1);
+  else placeLanesUnder(displayOrder(mainColumns), 1);
 
   // ---------------------------------------------------------------- approval gates under their host
   for (const [hostId, list] of approvalsOf) {
@@ -362,6 +400,13 @@ export function edgePath(s: PositionedNode, t: PositionedNode, kind: GraphEdge['
     const p3: Point = [t.x + t.width / 2, t.y];
     const midY = (p0[1] + p3[1]) / 2;
     return cubic(p0, [p0[0], midY], [p3[0], midY], p3);
+  }
+  if (Math.abs(s.x + s.width / 2 - (t.x + t.width / 2)) < 1 && t.y >= sBottom) {
+    // Straight down (a stacked chain): bottom centre to top centre.
+    const p0: Point = [s.x + s.width / 2, sBottom];
+    const p3: Point = [t.x + t.width / 2, t.y];
+    const third = (p3[1] - p0[1]) / 3;
+    return cubic(p0, [p0[0], p0[1] + third], [p3[0], p3[1] - third], p3);
   }
   if (t.x >= sRight + 8) {
     const p0: Point = [sRight, s.y + s.height / 2];

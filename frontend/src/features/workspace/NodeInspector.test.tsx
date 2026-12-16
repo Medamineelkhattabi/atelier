@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { setCsrfToken } from '../../api/client';
 import { runDetail, workspaceGraph } from '../../test/graphFixtures';
 import { mockFetch, renderWithProviders } from '../../test/utils';
+import { sessionGraph } from '../claude/testFixtures';
 import { NodeInspector, OutputPreview } from './NodeInspector';
 
 const TOOLS = {
@@ -110,5 +111,69 @@ describe('OutputPreview', () => {
   it('shows a truncated (unparseable) preview as text', () => {
     renderWithProviders(<OutputPreview text='{"status": "complete", "summary": "cut...' />);
     expect(screen.getByText('{"status": "complete", "summary": "cut...')).toBeInTheDocument();
+  });
+});
+
+describe('NodeInspector: a coding agent session (read-only)', () => {
+  function renderSession(nodeId: string) {
+    const onSelect = vi.fn();
+    const fetch = mockFetch({});
+    renderWithProviders(<NodeInspector graph={sessionGraph()} nodeId={nodeId} source="session" onSelect={onSelect} onClose={vi.fn()} />);
+    return { ...fetch, onSelect };
+  }
+
+  const ACTIONS = /Approve|Decline|Pause|Resume|Stop|Continue|What next|Technical details/;
+
+  it("shows a request's text, Claude's answer, its helpers, tools, duration and tokens, and offers no action", async () => {
+    const { calls, onSelect } = renderSession('task:s1:t1');
+    expect(screen.getByRole('heading', { level: 2, name: 'Request 1' })).toBeInTheDocument();
+    expect(screen.getByText('Find why the login fails for users with an expired session')).toBeInTheDocument();
+    expect(screen.getByText("Claude's answer")).toBeInTheDocument();
+    expect(screen.getByText('wrong clock').tagName).toBe('STRONG');
+    const tools = screen.getByRole('list', { name: 'Tools used' });
+    expect(within(tools).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Read×4', 'Grep×2', 'Task×1']);
+    expect(screen.getByText('42 s')).toBeInTheDocument();
+    expect(screen.getByText('2.1k / 400')).toBeInTheDocument();
+    // Runs on the owner's plan: no usage estimate.
+    expect(screen.queryByText('Usage estimate')).not.toBeInTheDocument();
+
+    // Read-only: no links (team profiles, runs, workspace), no decision or control, nothing fetched.
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: ACTIONS })).not.toBeInTheDocument();
+    expect(calls).toEqual([]);
+
+    // Its helper is one click away on the map.
+    await userEvent.click(within(screen.getByRole('list', { name: 'Helpers' })).getByRole('button', { name: 'Find the login tests' }));
+    expect(onSelect).toHaveBeenCalledWith('task:s1:t1:h1');
+  });
+
+  it('shows an action: what Claude did, its details, the request it belongs to and the action before it', () => {
+    const { calls } = renderSession('task:s1:t2:a3');
+    expect(screen.getByRole('heading', { level: 2, name: 'Action' })).toBeInTheDocument();
+    expect(screen.getByText('Ran pytest -q')).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'Details' })).getByText('pytest -q')).toBeInTheDocument();
+    expect(screen.getByText('Not finished yet.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Request 2: Fix it and run the tests' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit app/login.py' })).toBeInTheDocument();
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('shows the session and its requests, and the latest answer box', () => {
+    renderSession('run:s1');
+    expect(screen.getByRole('heading', { level: 2, name: 'Session' })).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'Requests' })).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Request 1: Find why the login fails',
+      'Request 2: Fix it and run the tests',
+    ]);
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: ACTIONS })).not.toBeInTheDocument();
+  });
+
+  it('shows the latest answer box while Claude still works', () => {
+    renderSession('result:s1');
+    expect(screen.getByRole('heading', { level: 2, name: 'Latest answer' })).toBeInTheDocument();
+    expect(screen.getByText('No answer yet.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Request 2: Fix it and run the tests' })).toBeInTheDocument();
   });
 });

@@ -48,6 +48,36 @@ export function LiveBadge({ live, connection, onReconnect }: { live: boolean; co
   return <Badge tone="gray">{connection === 'reconnecting' ? 'Reconnecting…' : 'Connecting…'}</Badge>;
 }
 
+/** "Steps" | "Detailed map": the switch between the two views of a task (also used for a coding agent session). */
+export function ViewSwitch({ view, onChange }: { view: WorkspaceView; onChange: (view: WorkspaceView) => void }) {
+  return (
+    <div role="group" aria-label="View" className="inline-flex rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-800">
+      {(
+        [
+          { id: 'steps', label: 'Steps', icon: ListChecks },
+          { id: 'map', label: 'Detailed map', icon: MapIcon },
+        ] as const
+      ).map(({ id, label, icon: Icon }) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={view === id}
+          onClick={() => onChange(id)}
+          className={cx(
+            'inline-flex h-8 items-center gap-1.5 rounded px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500',
+            view === id
+              ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-50'
+              : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-50',
+          )}
+        >
+          <Icon className="h-4 w-4" aria-hidden />
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function TaskHeader({
   rootRunId,
   request,
@@ -166,30 +196,7 @@ export function TaskHeader({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-100 px-4 py-3 dark:border-zinc-800">
-        <div role="group" aria-label="View" className="inline-flex rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-800">
-          {(
-            [
-              { id: 'steps', label: 'Steps', icon: ListChecks },
-              { id: 'map', label: 'Detailed map', icon: MapIcon },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={view === id}
-              onClick={() => onViewChange(id)}
-              className={cx(
-                'inline-flex h-8 items-center gap-1.5 rounded px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500',
-                view === id
-                  ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-50'
-                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-50',
-              )}
-            >
-              <Icon className="h-4 w-4" aria-hidden />
-              {label}
-            </button>
-          ))}
-        </div>
+        <ViewSwitch view={view} onChange={onViewChange} />
         <div className="flex flex-wrap items-center gap-2">
           {active && controlsHelp.button}
           {active &&

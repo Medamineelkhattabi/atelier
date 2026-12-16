@@ -49,6 +49,8 @@ class Summary:
     lines_removed: int | None
     project_id: str | None = None
     project_name: str | None = None
+    # What the session is doing now: {"state": "tool" | "thinking" | "answered", "text": ..., "since": ...}.
+    activity: dict | None = None
     path: str = field(default="", repr=False)
 
 
@@ -154,6 +156,7 @@ class ClaudeSessions:
             model=found["model"],
             lines_added=found["lines_added"],
             lines_removed=found["lines_removed"],
+            activity=_redact_activity(found["activity"], self.redact),
             path=str(path),
         )
         self._cache[str(path)] = (key, summary)
@@ -169,7 +172,8 @@ class ClaudeSessions:
             return None
         return next(iter(self.folder.glob(f"*/{session_id}.jsonl")), None)
 
-    def detail(self, session_id: str) -> dict | None:
+    def _newest(self, session_id: str) -> tuple[Summary, list[dict], bool] | None:
+        """The session's summary and its newest entries (all of them, up to PAGE_TAIL_BYTES)."""
         path = self.find(session_id)
         summary = self.summary(path) if path else None
         if summary is None:
@@ -177,10 +181,24 @@ class ClaudeSessions:
         size = path.stat().st_size
         truncated = size > PAGE_TAIL_BYTES
         entries = _lines(_read(path, size - PAGE_TAIL_BYTES if truncated else 0, PAGE_TAIL_BYTES), truncated)
+        return summary, entries, truncated
+
+    def detail(self, session_id: str) -> dict | None:
+        found = self._newest(session_id)
+        if found is None:
+            return None
+        summary, entries, truncated = found
         items, files = timeline(entries, self.redact)
         if len(items) > MAX_ITEMS:
             items, truncated = items[-MAX_ITEMS:], True
         return {"session": summary, "items": items, "truncated": truncated, "files_changed": files}
+
+    def graph(self, session_id: str, project_id: str | None = None) -> dict | None:
+        found = self._newest(session_id)
+        if found is None:
+            return None
+        summary, entries, truncated = found
+        return session_graph(summary, entries, self.redact, truncated, project_id)
 
 
 def _scan(head: list[dict], tail: list[dict]) -> dict:
@@ -196,6 +214,7 @@ def _scan(head: list[dict], tail: list[dict]) -> dict:
         "model": None,
         "lines_added": None,
         "lines_removed": None,
+        "activity": None,
     }
     for entry in head:
         if entry.get("type") in ("user", "assistant"):
@@ -227,10 +246,54 @@ def _scan(head: list[dict], tail: list[dict]) -> dict:
         text = prompt_text(entry)
         if text:
             found["last_prompt"] = text
+    found["activity"] = current_activity(tail)
     return found
 
 
+def current_activity(entries: list[dict]) -> dict | None:
+    """What the session is doing at the end of these entries, as Claude Code's own status line would say it: an
+    action still waiting for its result, thinking after a request or a result, or its last answer."""
+    pending: dict[str, tuple[str, str | None]] = {}
+    last: tuple[str, str, str | None] | None = None  # (state, text, since)
+    for entry in entries:
+        if entry.get("isSidechain"):
+            continue
+        at = _iso(entry.get("timestamp"))
+        if prompt_text(entry):
+            pending.clear()
+            last = ("thinking", "Thinking", at)
+            continue
+        content = (entry.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if entry.get("type") == "assistant" and kind == "tool_use":
+                args = block.get("input") if isinstance(block.get("input"), dict) else {}
+                pending[str(block.get("id"))] = (tool_summary(str(block.get("name") or "tool"), args), at)
+            elif entry.get("type") == "assistant" and kind == "text" and str(block.get("text") or "").strip():
+                last = ("answered", block["text"].strip().splitlines()[0][:200], at)
+            elif entry.get("type") == "user" and kind == "tool_result":
+                pending.pop(str(block.get("tool_use_id")), None)
+                last = ("thinking", "Thinking", at)
+    if pending:
+        text, since = list(pending.values())[-1]
+        return {"state": "tool", "text": text, "since": since}
+    return {"state": last[0], "text": last[1], "since": last[2]} if last else None
+
+
+def _redact_activity(activity: dict | None, redact) -> dict | None:
+    return {**activity, "text": redact(activity["text"])} if activity else None
+
+
 def tool_summary(name: str, args: dict) -> str:
+    if name.startswith("mcp__"):  # a connected tool: mcp__<server>__<tool>
+        parts = name.split("__")
+        tool = parts[-1].replace("_", " ")
+        server = parts[1].replace("_", " ") if len(parts) > 2 else ""
+        return f"Used {tool} ({server})" if server else f"Used {tool}"
     path = args.get("file_path") or args.get("notebook_path") or args.get("path")
     if name in EDIT_TOOLS | {"Read"} and isinstance(path, str):
         return f"{name} {path}"
@@ -334,3 +397,322 @@ def owning_project(folder: str | None, projects: list[dict]) -> dict | None:
         if (target == root or target.startswith(root + os.sep)) and len(root) > best_len:
             best, best_len = project, len(root)
     return best
+
+
+# ------------------------------------------------------------------ the detailed map of a session
+
+MAX_TURNS = 60  # the map of a very long session keeps its newest requests
+HELPER_TOOLS = {"Task", "Agent"}
+AGENT_ID = "coding-agent"
+
+
+def _parse(stamp: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")) if stamp else None
+    except ValueError:
+        return None
+
+
+def _seconds(start: str | None, end: str | None) -> float | None:
+    a, b = _parse(start), _parse(end)
+    return round((b - a).total_seconds(), 2) if a and b and b >= a else None
+
+
+def _new_turn(index: int, text: str, at: str | None) -> dict:
+    return {
+        "index": index,
+        "text": text,
+        "started_at": at,
+        "finished_at": at,
+        "answers": [],
+        "tools": {},
+        "tool_calls": 0,
+        "usage": {},  # message id -> (new input tokens, output tokens)
+        "actions": [],  # every action, in order, with its result once it has one
+        "errors": 0,
+    }
+
+
+ACTION_REQUESTS = 5  # the newest requests show each of their actions on the map
+ACTION_LIMIT = 15  # actions shown per request; earlier ones are counted in one node
+GROUPED = {  # consecutive actions of these kinds make one node
+    "Read": "Read {n} files",
+    "Grep": "Searched {n} times",
+    "Glob": "Listed files {n} times",
+    "WebFetch": "Opened {n} pages",
+    "WebSearch": "Searched the web {n} times",
+    "TodoWrite": "Updated the to-do list",
+    "LS": "Listed {n} folders",
+}
+
+
+def _zero_usage(duration: float | None = None) -> dict:
+    return {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "steps": 0, "tool_calls": 0, "duration_s": duration}
+
+
+def _read_turns(entries: list[dict]) -> tuple[list[dict], bool]:
+    """The requests of a session, each with its answers, actions, tokens and times. True when the first request
+    is not in these entries (a long session read from its middle)."""
+    turns: list[dict] = []
+    by_call: dict[str, dict] = {}
+    cut = False
+    for entry in entries:
+        at = _iso(entry.get("timestamp"))
+        text = prompt_text(entry)
+        if text:
+            turns.append(_new_turn(len(turns) + 1, text, at))
+            continue
+        if entry.get("isSidechain") or entry.get("type") not in ("assistant", "user"):
+            continue
+        if not turns:
+            turns.append(_new_turn(1, "(an earlier request, not shown)", at))
+            cut = True
+        turn = turns[-1]
+        turn["finished_at"] = at or turn["finished_at"]
+        message = entry.get("message") or {}
+        content = message.get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if entry["type"] == "assistant":
+            usage = message.get("usage")
+            if isinstance(usage, dict) and message.get("id"):
+                new_in = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
+                out = int(usage.get("output_tokens") or 0)
+                before = turn["usage"].get(message["id"], (0, 0))
+                turn["usage"][message["id"]] = (max(before[0], new_in), max(before[1], out))
+            for block in blocks:
+                if block.get("type") == "text" and str(block.get("text") or "").strip():
+                    turn["answers"].append(block["text"])
+                elif block.get("type") == "tool_use":
+                    name = str(block.get("name") or "tool")
+                    args = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    turn["tools"][name] = turn["tools"].get(name, 0) + 1
+                    turn["tool_calls"] += 1
+                    helper = name in HELPER_TOOLS
+                    action = {
+                        "name": name,
+                        "summary": tool_summary(name, args),
+                        "helper": str(args.get("subagent_type") or "general-purpose") if helper else None,
+                        "title": str(args.get("description") or "Helper")[:160] if helper else None,
+                        "prompt": str(args.get("prompt") or "") if helper else "",
+                        "output": None,
+                        "failed": False,
+                        "started_at": at,
+                        "finished_at": None,
+                    }
+                    turn["actions"].append(action)
+                    by_call[str(block.get("id"))] = action
+        else:
+            for block in blocks:
+                if block.get("type") != "tool_result":
+                    continue
+                if block.get("is_error"):
+                    turn["errors"] += 1
+                action = by_call.get(str(block.get("tool_use_id")))
+                if action is not None:
+                    action["output"] = _result_text(block.get("content"))
+                    action["failed"] = bool(block.get("is_error"))
+                    action["finished_at"] = at
+    return turns, cut
+
+
+def _action_status(actions: list[dict], live: bool) -> str:
+    if any(a["output"] is None for a in actions):
+        return "running" if live else "cancelled"  # no result: at work now, or the session stopped there
+    return "failed" if any(a["failed"] for a in actions) else "completed"
+
+
+def _action_groups(actions: list[dict]) -> list[list[dict]]:
+    groups: list[list[dict]] = []
+    for action in actions:
+        last = groups[-1] if groups else None
+        if last and action["name"] in GROUPED and last[-1]["name"] == action["name"] and not action["helper"]:
+            last.append(action)
+        else:
+            groups.append([action])
+    return groups
+
+
+def session_graph(summary: Summary, entries: list[dict], redact, truncated: bool, project_id: str | None) -> dict:
+    """The session as an execution graph (the same shape as an Atelier task's map): one step per typed request,
+    chained in order. Each of the newest requests leads to the chain of its actions (Claude's own work, or a helper it
+    started), the one happening now marked running; older requests keep their helpers as branches. The session's
+    last answer is the result. An edge is active only while its target is at work."""
+    sid = summary.id
+    turns, cut = _read_turns(entries)
+    truncated = truncated or cut
+    if len(turns) > MAX_TURNS:
+        turns, truncated = turns[-MAX_TURNS:], True
+    working = summary.status == "working"
+    root_id, result_id = f"run:{sid}", f"result:{sid}"
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    agents = {AGENT_ID: {"name": "Claude Code", "responsibility": "Your coding agent"}}
+
+    def edge(source: str, target: str, kind: str) -> None:
+        edges.append({"id": f"{kind}:{source}->{target}", "source": source, "target": target, "kind": kind,
+                      "active": False})  # fmt: skip
+
+    def task_node(node_id: str, task_id: str, parent: str, agent: str, title: str, **fields) -> dict:
+        node = {
+            "id": node_id,
+            "kind": "task",
+            "plan_id": "session",
+            "task_id": task_id,
+            "parent_id": parent,
+            "agent_id": agent,
+            "title": redact(title[:160]),
+            "reason": "",
+            "depends_on": [],
+            "status": "completed",
+            "attempts": 1,
+            "run_ids": [],
+            "current_run_id": None,
+            "input_summary": "",
+            "output_preview": None,
+            "error": None,
+            "started_at": None,
+            "finished_at": None,
+            "usage": _zero_usage(),
+            "tools_used": {},
+            "pending_approvals": 0,
+        }
+        node.update(fields)
+        nodes.append(node)
+        return node
+
+    def action_chain(request_id: str, turn: dict, live: bool) -> None:
+        groups = _action_groups(turn["actions"])
+        earlier = groups[:-ACTION_LIMIT] if len(groups) > ACTION_LIMIT else []
+        shown = groups[-ACTION_LIMIT:]
+        previous_action = None
+        if earlier:
+            count = sum(len(g) for g in earlier)
+            tools: dict[str, int] = {}
+            for action in (a for g in earlier for a in g):
+                tools[action["name"]] = tools.get(action["name"], 0) + 1
+            previous_action = task_node(
+                f"{request_id}:a0", f"{request_id}a0", request_id, AGENT_ID, f"{count} earlier actions",
+                tools_used=tools, started_at=earlier[0][0]["started_at"], finished_at=earlier[-1][-1]["finished_at"],
+            )["id"]  # fmt: skip
+            edge(request_id, previous_action, "delegates")
+        for number, group in enumerate(shown, start=1):
+            first, last = group[0], group[-1]
+            if first["helper"]:
+                agent = f"helper:{first['helper']}"
+                agents.setdefault(agent, {"name": f"Helper: {first['helper']}", "responsibility": ""})
+                title = f"Helper: {first['title']}"
+                details = first["prompt"]
+            else:
+                agent = AGENT_ID
+                title = GROUPED[first["name"]].format(n=len(group)) if len(group) > 1 else first["summary"]
+                details = "\n".join(a["summary"] for a in group)
+            status = _action_status(group, live)
+            output = next((a["output"] for a in reversed(group) if a["output"]), None)
+            node = task_node(
+                f"{request_id}:a{number}", f"{request_id}a{number}", request_id, agent, title,
+                depends_on=[previous_action] if previous_action else [],
+                status=status,
+                input_summary=redact(details[:TEXT_LIMIT]),
+                output_preview=redact(output[:600]) if output else None,
+                error=redact(output[:600]) if status == "failed" and output else None,
+                started_at=first["started_at"],
+                finished_at=last["finished_at"],
+                usage=_zero_usage(_seconds(first["started_at"], last["finished_at"])),
+                tools_used={first["name"]: len(group)},
+            )  # fmt: skip
+            edge(previous_action or request_id, node["id"], "depends_on" if previous_action else "delegates")
+            previous_action = node["id"]
+
+    def helper_branches(request_id: str, turn: dict, live: bool) -> None:
+        for number, action in enumerate((a for a in turn["actions"] if a["helper"]), start=1):
+            agent = f"helper:{action['helper']}"
+            agents.setdefault(agent, {"name": f"Helper: {action['helper']}", "responsibility": ""})
+            status = _action_status([action], live)
+            node = task_node(
+                f"{request_id}:h{number}", f"{request_id}h{number}", request_id, agent, action["title"] or "Helper",
+                status=status,
+                input_summary=redact(action["prompt"][:TEXT_LIMIT]),
+                output_preview=redact(action["output"][:TEXT_LIMIT]) if action["output"] else None,
+                error=redact(action["output"][:600]) if status == "failed" and action["output"] else None,
+                started_at=action["started_at"],
+                finished_at=action["finished_at"],
+                usage=_zero_usage(_seconds(action["started_at"], action["finished_at"])),
+            )  # fmt: skip
+            edge(request_id, node["id"], "delegates")
+
+    totals = {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "steps": 0, "tool_calls": 0}
+    previous = None
+    for position, turn in enumerate(turns):
+        request_id = f"task:{sid}:t{turn['index']}"
+        live = working and position == len(turns) - 1
+        usage = {
+            "input_tokens": sum(u[0] for u in turn["usage"].values()),
+            "output_tokens": sum(u[1] for u in turn["usage"].values()),
+            "cost_usd": 0.0,
+            "duration_s": _seconds(turn["started_at"], turn["finished_at"]),
+            "steps": len(turn["usage"]),
+            "tool_calls": turn["tool_calls"],
+        }
+        for key in totals:
+            totals[key] += usage[key]
+        answer = turn["answers"][-1] if turn["answers"] else None
+        task_node(
+            request_id, f"t{turn['index']}", root_id, AGENT_ID, turn["text"].splitlines()[0],
+            depends_on=[previous] if previous else [],
+            status="running" if live else "completed",
+            input_summary=redact(turn["text"][:TEXT_LIMIT]),
+            output_preview=redact(answer[:TEXT_LIMIT]) if answer else None,
+            error=f"{turn['errors']} action(s) failed along the way" if turn["errors"] else None,
+            started_at=turn["started_at"],
+            finished_at=None if live else turn["finished_at"],
+            usage=usage,
+            tools_used=dict(turn["tools"]),
+        )  # fmt: skip
+        edge(previous or root_id, request_id, "depends_on" if previous else "delegates")
+        if position >= len(turns) - ACTION_REQUESTS:
+            action_chain(request_id, turn, live)
+        else:
+            helper_branches(request_id, turn, live)
+        previous = request_id
+
+    final = next((t["answers"][-1] for t in reversed(turns) if t["answers"]), None)
+    nodes.insert(
+        0,
+        {
+            "id": root_id,
+            "kind": "root",
+            "run_id": sid,
+            "agent_id": AGENT_ID,
+            "team_id": None,
+            "label": "Claude Code",
+            "status": "running" if working else "completed",
+            "started_at": summary.started_at,
+            "finished_at": None if working else summary.updated_at,
+            "usage": {**totals, "duration_s": _seconds(summary.started_at, summary.updated_at)},
+            "error": None,
+        },
+    )
+    nodes.append(
+        {
+            "id": result_id,
+            "kind": "result",
+            "status": "pending" if working else "completed",
+            "output_preview": redact(final[:600]) if final else None,
+        }
+    )
+    edge(previous or root_id, result_id, "consolidates")
+    status_of = {n["id"]: n["status"] for n in nodes}
+    for item in edges:
+        item["active"] = status_of.get(item["target"]) == "running"
+    return {
+        "root_run_id": sid,
+        "project_id": project_id,
+        "status": "running" if working else "completed",
+        "paused": False,
+        "title": summary.title,
+        "last_event_id": len(entries),
+        "agents": agents,
+        "nodes": nodes,
+        "edges": edges,
+        "truncated": truncated,
+    }

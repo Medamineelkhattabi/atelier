@@ -34,6 +34,21 @@
   animation: pae-edge-flow 1s linear infinite;
 }
 
+/* Detailed map of a coding agent session: the box happening right now pulses. */
+@keyframes pae-node-pulse {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.node-live {
+  animation: pae-node-pulse 1.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -44,5 +59,10 @@
   /* A static dash still marks the edge as active; no movement. */
   .edge-active {
     animation: none !important;
+  }
+  /* A steady ring still marks the live box. */
+  .node-live {
+    animation: none !important;
+    opacity: 0.8;
   }
 }

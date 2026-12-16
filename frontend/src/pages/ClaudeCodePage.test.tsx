@@ -1,15 +1,34 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation } from 'react-router-dom';
 import type { ClaudeSession, ClaudeSessionList } from '../api/types';
+import { AppRoutes } from '../App';
 import { NAV } from '../components/Layout';
+import { LiveTimer, activityText, formatElapsed } from '../features/claude/sessionParts';
 import { claudeSession, sessionList } from '../features/claude/testFixtures';
 import { ProjectProvider } from '../features/projects/ProjectContext';
 import { project } from '../features/work/testFixtures';
 import { mockFetch, renderWithProviders, type RecordedCall } from '../test/utils';
 import { ClaudeCodePage } from './ClaudeCodePage';
 
-function setup(items: ClaudeSession[], { route = '/claude-code', extra = {} as Partial<ClaudeSessionList> } = {}) {
+// The app's routes without the real shell (sign-in, live stream): the selected project and the page only.
+vi.mock('../components/Layout', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../components/Layout')>();
+  const { createElement } = await import('react');
+  const { Outlet } = await import('react-router-dom');
+  const { ProjectProvider: Projects } = await import('../features/projects/ProjectContext');
+  return { ...actual, Layout: () => createElement(Projects, null, createElement(Outlet)) };
+});
+
+function Where() {
+  const location = useLocation();
+  return <p data-testid="where">{`${location.pathname}${location.search}`}</p>;
+}
+
+const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+
+function setup(items: ClaudeSession[], { route = '/coding-agent', extra = {} as Partial<ClaudeSessionList> } = {}) {
   const fetch = mockFetch({
     'GET /api/projects': { items: [project('alpha', 'Alpha')] },
     'GET /api/claude-sessions': (call: RecordedCall) => {
@@ -31,11 +50,29 @@ const listCalls = (calls: RecordedCall[]) => calls.filter((c) => c.method === 'G
 
 beforeEach(() => window.localStorage.clear());
 
-describe('Claude Code sessions', () => {
+describe('Personal coding agent: sessions', () => {
   it('is in the Work navigation, right after My Work', () => {
     const work = NAV.find((group) => group.section === 'Work')!.items;
-    expect(work.map((item) => item.label)).toEqual(['Home', 'Live Workspace', 'My Work', 'Claude Code', 'Approvals']);
-    expect(work.find((item) => item.label === 'Claude Code')).toMatchObject({ to: '/claude-code', hint: 'Your Claude Code sessions, as they happen' });
+    expect(work.map((item) => item.label)).toEqual(['Home', 'Live Workspace', 'My Work', 'Personal coding agent', 'Approvals']);
+    expect(work.find((item) => item.label === 'Personal coding agent')).toMatchObject({
+      to: '/coding-agent',
+      badge: 'claude',
+      hint: "Your coding agent's sessions (Claude Code), as they happen",
+    });
+  });
+
+  it('keeps the former address working: /claude-code leads to /coding-agent, with its search', async () => {
+    mockFetch({ 'GET /api/projects': { items: [] }, 'GET /api/claude-sessions': sessionList([claudeSession('s1', 'Fix the login bug')]) });
+    renderWithProviders(
+      <>
+        <AppRoutes />
+        <Where />
+      </>,
+      { route: '/claude-code?q=login' },
+    );
+    expect(await screen.findByRole('heading', { level: 1, name: 'Personal coding agent' })).toBeInTheDocument();
+    expect(screen.getByTestId('where')).toHaveTextContent('/coding-agent?q=login');
+    expect(await screen.findByRole('link', { name: 'Fix the login bug' })).toHaveAttribute('href', '/coding-agent/s1');
   });
 
   it('lists each session with its status, source, place, last prompt, lines changed and a link', async () => {
@@ -51,11 +88,11 @@ describe('Claude Code sessions', () => {
       }),
       claudeSession('s2', 'Write the README', { folder: 'C:\\code\\notes' }),
     ]);
-    expect(await screen.findByRole('heading', { level: 1, name: 'Claude Code' })).toBeInTheDocument();
-    expect(screen.getByText('Every session you start in Claude Code, read-only.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Personal coding agent' })).toBeInTheDocument();
+    expect(screen.getByText('Every session of your coding agent, Claude Code, as it happens. Read-only.')).toBeInTheDocument();
 
     const link = await screen.findByRole('link', { name: 'Fix the login bug' });
-    expect(link).toHaveAttribute('href', '/claude-code/s1');
+    expect(link).toHaveAttribute('href', '/coding-agent/s1');
     const first = link.closest('li')!;
     expect(within(first).getByText('Working')).toBeInTheDocument();
     expect(within(first).getByText('Terminal')).toBeInTheDocument();
@@ -65,7 +102,7 @@ describe('Claude Code sessions', () => {
     expect(within(first).getByText('−3')).toBeInTheDocument();
 
     const second = screen.getByRole('link', { name: 'Write the README' }).closest('li')!;
-    expect(screen.getByRole('link', { name: 'Write the README' })).toHaveAttribute('href', '/claude-code/s2');
+    expect(screen.getByRole('link', { name: 'Write the README' })).toHaveAttribute('href', '/coding-agent/s2');
     expect(within(second).getByText('Idle')).toBeInTheDocument();
     expect(within(second).getByText('App')).toBeInTheDocument();
     // No project: the folder's last part. The last prompt is the title, so it is not repeated.
@@ -77,7 +114,7 @@ describe('Claude Code sessions', () => {
   });
 
   it('passes the search and the selected project to the server', async () => {
-    const { calls } = setup([claudeSession('s1', 'Fix the login bug')], { route: '/claude-code?project=alpha' });
+    const { calls } = setup([claudeSession('s1', 'Fix the login bug')], { route: '/coding-agent?project=alpha' });
     await screen.findByRole('link', { name: 'Fix the login bug' });
     expect(listCalls(calls)[0]?.query).toMatchObject({ project_id: 'alpha', limit: '50', offset: '0' });
 
@@ -97,20 +134,84 @@ describe('Claude Code sessions', () => {
 
   it('says when there is no session yet', async () => {
     setup([]);
-    expect(await screen.findByText('No Claude Code session yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No session yet.')).toBeInTheDocument();
   });
 
   it("says when Claude Code's sessions folder is missing", async () => {
     setup([], { extra: { available: false } });
     expect(await screen.findByText("Claude Code's sessions folder was not found on this PC.")).toBeInTheDocument();
-    expect(screen.queryByText('No Claude Code session yet.')).not.toBeInTheDocument();
+    expect(screen.queryByText('No session yet.')).not.toBeInTheDocument();
   });
 
   it('offers to clear a search that matches nothing', async () => {
-    setup([], { route: '/claude-code?q=zzz' });
+    setup([], { route: '/coding-agent?q=zzz' });
     expect(await screen.findByText('No session matches')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Clear the search' }));
-    expect(await screen.findByText('No Claude Code session yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No session yet.')).toBeInTheDocument();
     expect(screen.getByLabelText('Search sessions')).toHaveValue('');
+  });
+
+  it('shows the working sessions first under "Live now", with what each is doing and for how long', async () => {
+    setup([
+      claudeSession('s1', 'Fix the login bug', { status: 'working', activity: { state: 'tool', text: 'Edit app/login.py', since: ago(125) } }),
+      claudeSession('s3', 'Add a CSV export', { status: 'working', activity: { state: 'thinking', text: '', since: ago(8) } }),
+      claudeSession('s5', 'Explain the cache', { status: 'working', activity: { state: 'answered', text: 'It keeps   the last 50\nresults', since: null } }),
+      claudeSession('s2', 'Write the README', { folder: 'C:\\code\\notes' }),
+    ]);
+    const live = await screen.findByRole('region', { name: 'Live now' });
+    const rows = within(live).getAllByRole('listitem');
+    expect(rows.map((row) => within(row).getByRole('link').textContent)).toEqual(['Fix the login bug', 'Add a CSV export', 'Explain the cache']);
+    expect(within(rows[0]!).getByText('Now: Edit app/login.py')).toBeInTheDocument();
+    expect(within(rows[0]!).getByTitle('Time on this activity')).toHaveTextContent(/^2 min 0[5-9] s$/);
+    expect(within(rows[1]!).getByText('Thinking…')).toBeInTheDocument();
+    expect(within(rows[1]!).getByTitle('Time on this activity')).toHaveTextContent(/^\d+ s$/);
+    expect(within(rows[2]!).getByText('Answered: It keeps the last 50 results')).toBeInTheDocument();
+    expect(within(rows[2]!).queryByTitle('Time on this activity')).not.toBeInTheDocument();
+    // Idle sessions are not live.
+    const notes = screen.getByRole('region', { name: 'notes' });
+    expect(within(notes).queryByText(/^Now:/)).not.toBeInTheDocument();
+  });
+
+  it('groups the other sessions by project or folder, newest first, without repeating the live ones', async () => {
+    setup([
+      claudeSession('s1', 'Fix the login bug', { status: 'working', project_id: 'alpha', project_name: 'Alpha' }),
+      claudeSession('s2', 'Write the README', { folder: 'C:\\code\\notes' }),
+      claudeSession('s3', 'Add a CSV export', { project_id: 'alpha', project_name: 'Alpha' }),
+      claudeSession('s4', 'Plan the notes', { folder: 'C:\\code\\notes' }),
+      claudeSession('s6', 'Try something', { folder: null, group: 'Other folders' }),
+    ]);
+    await screen.findByRole('region', { name: 'Live now' });
+    const sections = screen.getAllByRole('region').map((region) => region.getAttribute('aria-labelledby') && document.getElementById(region.getAttribute('aria-labelledby')!)?.textContent);
+    expect(sections).toEqual(['Live now', 'notes', 'Alpha', 'Other folders']);
+    const titles = (name: string) => within(screen.getByRole('region', { name })).getAllByRole('link').map((link) => link.textContent);
+    expect(titles('notes')).toEqual(['Write the README', 'Plan the notes']);
+    expect(titles('Alpha')).toEqual(['Add a CSV export']);
+    expect(titles('Other folders')).toEqual(['Try something']);
+    // Each section says how many sessions it holds; the live one is listed once.
+    expect(within(screen.getByRole('region', { name: 'notes' })).getByTitle('2 sessions')).toHaveTextContent('2');
+    expect(screen.getAllByRole('link', { name: 'Fix the login bug' })).toHaveLength(1);
+    expect(titles('Live now')).toEqual(['Fix the login bug']);
+  });
+});
+
+describe('Personal coding agent: live parts', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('words the activity and the elapsed time', () => {
+    expect(activityText({ state: 'tool', text: 'Ran pytest -q', since: null })).toBe('Now: Ran pytest -q');
+    expect(activityText({ state: 'thinking', text: 'anything', since: null })).toBe('Thinking…');
+    expect(activityText({ state: 'answered', text: 'Done.', since: null })).toBe('Answered: Done.');
+    expect(formatElapsed(12.7)).toBe('12 s');
+    expect(formatElapsed(185)).toBe('3 min 05 s');
+    expect(formatElapsed(3900)).toBe('1 h 05 min');
+  });
+
+  it('ticks the timer every second', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T10:00:12Z'));
+    render(<LiveTimer since="2026-12-16T10:00:00Z" />);
+    expect(screen.getByTitle('Time on this activity')).toHaveTextContent('12 s');
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.getByTitle('Time on this activity')).toHaveTextContent('13 s');
   });
 });

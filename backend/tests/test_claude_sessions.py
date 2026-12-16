@@ -188,6 +188,9 @@ async def test_the_sessions_route_files_them_under_atelier_projects(config, tmp_
             listed = (await client.get("/api/claude-sessions")).json()
             assert listed["available"] is True and listed["total"] == 2 and listed["working"] == 1
             first = listed["items"][0]
+            assert (
+                first["status"] == "working" and first["group"] == "Shop" and listed["items"][1]["group"] == "elsewhere"
+            )
             assert first["id"] == SID and first["project_id"] == "shop" and first["project_name"] == "Shop"
             assert "path" not in first and listed["items"][1]["project_id"] is None
             only_shop = (await client.get("/api/claude-sessions", params={"project_id": "shop"})).json()
@@ -197,5 +200,141 @@ async def test_the_sessions_route_files_them_under_atelier_projects(config, tmp_
             detail = (await client.get(f"/api/claude-sessions/{SID}")).json()
             assert detail["session"]["project_name"] == "Shop" and detail["items"][0]["kind"] == "prompt"
             assert (await client.get("/api/claude-sessions/ffffffff-0000")).status_code == 404
+            graph = (await client.get(f"/api/claude-sessions/{SID}/graph")).json()
+            assert graph["project_id"] == "shop" and graph["nodes"][0]["kind"] == "root"
+            assert (await client.get("/api/claude-sessions/ffffffff-0000/graph")).status_code == 404
     finally:
         await plat.stop()
+
+
+def helper_lines() -> list[dict]:
+    helper_call = entry(
+        "assistant",
+        [{"type": "tool_use", "id": "h1", "name": "Task",
+          "input": {"subagent_type": "Explore", "description": "Find the login tests", "prompt": "Look for tests"}}],
+        message={"id": "m9", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 7}},
+        at="2026-12-16T10:07:00.000Z",
+    )  # fmt: skip
+    helper_result = entry(
+        "user",
+        [{"type": "tool_result", "tool_use_id": "h1", "content": "tests/test_login.py"}],
+        at="2026-12-16T10:08:00.000Z",
+    )
+    lines = session_lines()
+    return lines[:12] + [helper_call, helper_result] + lines[12:]
+
+
+def idle(path: Path) -> None:
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+
+
+def test_a_sessions_map_chains_each_requests_actions(tmp_path):
+    idle(write_session(tmp_path, helper_lines()))
+    graph = cs.ClaudeSessions(tmp_path).graph(SID, "shop")
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    t1, t2 = f"task:{SID}:t1", f"task:{SID}:t2"
+    assert set(nodes) == {f"run:{SID}", t1, f"{t1}:a1", f"{t1}:a2", f"{t1}:a3", t2, f"{t2}:a1", f"result:{SID}"}
+    first, second = nodes[t1], nodes[t2]
+    assert first["title"] == "Fix the login page" and first["tools_used"] == {"Read": 1, "Edit": 1, "Bash": 1}
+    assert first["output_preview"] == "I'll look at **login.py** first." and "1 action(s) failed" in first["error"]
+    assert second["depends_on"] == [t1] and second["usage"]["input_tokens"] == 120
+    actions = [nodes[f"{t1}:a{k}"] for k in (1, 2, 3)]
+    assert [(a["title"], a["status"]) for a in actions] == [
+        ("Read app/login.py", "completed"),
+        ("Edit app/login.py", "completed"),
+        ("Ran pytest -q", "failed"),
+    ]
+    assert actions[1]["depends_on"] == [actions[0]["id"]] and actions[0]["parent_id"] == t1
+    assert actions[0]["output_preview"] == "def login(): ..."
+    helper = nodes[f"{t2}:a1"]
+    assert helper["agent_id"] == "helper:Explore" and helper["title"] == "Helper: Find the login tests"
+    assert helper["output_preview"] == "tests/test_login.py" and helper["parent_id"] == t2
+    assert graph["agents"]["helper:Explore"]["name"] == "Helper: Explore"
+    assert nodes[f"result:{SID}"]["output_preview"] == "All green." and graph["status"] == "completed"
+    assert graph["project_id"] == "shop" and graph["title"] == "Login fix" and graph["truncated"] is False
+    edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}
+    assert edges == {
+        (f"run:{SID}", t1, "delegates"),
+        (t1, f"{t1}:a1", "delegates"),
+        (f"{t1}:a1", f"{t1}:a2", "depends_on"),
+        (f"{t1}:a2", f"{t1}:a3", "depends_on"),
+        (t1, t2, "depends_on"),
+        (t2, f"{t2}:a1", "delegates"),
+        (t2, f"result:{SID}", "consolidates"),
+    }
+    assert not any(e["active"] for e in graph["edges"])  # an idle session: nothing at work
+
+
+def test_the_action_happening_now_is_live_on_the_map_and_in_the_list(tmp_path):
+    running = entry(
+        "assistant",
+        [{"type": "tool_use", "id": "b9", "name": "Bash", "input": {"command": "npm run build"}}],
+        at="2026-12-16T10:09:00.000Z",
+    )
+    path = write_session(tmp_path, [*session_lines()[:12], running])
+    sessions = cs.ClaudeSessions(tmp_path)
+    summary = sessions.summary(path)
+    assert summary.status == "working"
+    assert summary.activity == {"state": "tool", "text": "Ran npm run build", "since": "2026-12-16T10:09:00.000Z"}
+    graph = sessions.graph(SID)
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    live = nodes[f"task:{SID}:t2:a1"]
+    assert live["status"] == "running" and live["title"] == "Ran npm run build"
+    assert nodes[f"task:{SID}:t2"]["status"] == "running" and nodes[f"result:{SID}"]["status"] == "pending"
+    active = [(e["source"], e["target"]) for e in graph["edges"] if e["active"]]
+    assert (f"task:{SID}:t2", live["id"]) in active and (f"task:{SID}:t1", f"task:{SID}:t2") in active
+    idle(path)
+    graph = sessions.graph(SID)
+    stopped = {n["id"]: n for n in graph["nodes"]}[f"task:{SID}:t2:a1"]
+    assert stopped["status"] == "cancelled" and not any(e["active"] for e in graph["edges"])
+
+
+def test_what_a_session_is_doing_now():
+    assert cs.current_activity(session_lines()) == {
+        "state": "answered", "text": "All green.", "since": "2026-12-16T10:06:00.000Z"
+    }  # fmt: skip
+    asked = [entry("user", "Go", origin={"kind": "human"}, at="2026-12-16T11:00:00.000Z")]
+    assert cs.current_activity(asked) == {"state": "thinking", "text": "Thinking", "since": "2026-12-16T11:00:00.000Z"}
+    assert cs.current_activity([]) is None
+
+
+def test_consecutive_reads_make_one_node_and_long_requests_count_earlier_actions(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "ACTION_LIMIT", 3)
+    reads = [
+        entry("assistant", [{"type": "tool_use", "id": f"r{k}", "name": "Read", "input": {"file_path": f"f{k}.py"}}])
+        for k in range(3)
+    ]
+    results = [entry("user", [{"type": "tool_result", "tool_use_id": f"r{k}", "content": "x"}]) for k in range(3)]
+    steps = []
+    for k in range(5):
+        steps += [
+            entry(
+                "assistant", [{"type": "tool_use", "id": f"b{k}", "name": "Bash", "input": {"command": f"step {k}"}}]
+            ),
+            entry("user", [{"type": "tool_result", "tool_use_id": f"b{k}", "content": "ok"}]),
+        ]
+    prompt = entry("user", "Do it", origin={"kind": "human"})
+    idle(write_session(tmp_path, [prompt, *reads, *results, *steps]))
+    nodes = {n["id"]: n for n in cs.ClaudeSessions(tmp_path).graph(SID)["nodes"]}
+    t1 = f"task:{SID}:t1"
+    chain = [n for n in nodes.values() if n.get("parent_id") == t1]
+    assert [n["title"] for n in chain] == ["5 earlier actions", "Ran step 2", "Ran step 3", "Ran step 4"]
+    monkeypatch.setattr(cs, "ACTION_LIMIT", 15)
+    nodes = {n["id"]: n for n in cs.ClaudeSessions(tmp_path).graph(SID)["nodes"]}
+    assert nodes[f"{t1}:a1"]["title"] == "Read 3 files" and nodes[f"{t1}:a1"]["tools_used"] == {"Read": 3}
+
+
+def test_a_working_sessions_last_request_is_shown_at_work(tmp_path):
+    write_session(tmp_path, session_lines())
+    graph = cs.ClaudeSessions(tmp_path).graph(SID)
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert nodes[f"task:{SID}:t2"]["status"] == "running" and nodes[f"task:{SID}:t1"]["status"] == "completed"
+    assert nodes[f"result:{SID}"]["status"] == "pending" and graph["status"] == "running"
+    assert cs.ClaudeSessions(tmp_path).graph("ffffffff-0000-0000") is None
+
+
+def test_connected_tools_are_named_plainly():
+    assert cs.tool_summary("mcp__Claude_Browser__browser_batch", {}) == "Used browser batch (Claude Browser)"
+    assert cs.tool_summary("mcp__github__create_issue", {}) == "Used create issue (github)"
+    assert cs.tool_summary("Unknown", {}) == "Unknown"

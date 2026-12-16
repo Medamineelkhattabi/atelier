@@ -114,3 +114,65 @@ function taskAriaLabel(node: TaskGraphNode, agents: AgentNames, fallback?: Recor
   if (node.pending_approvals > 0) parts.push(node.pending_approvals === 1 ? 'Waiting for your approval' : `${node.pending_approvals} approvals waiting for you`);
   return parts.join('. ');
 }
+
+// ------------------------------------------------------------------ a coding agent session drawn as a map
+
+/** What a box of a session's map is: the session, a typed request, an action of a request, a helper, the latest answer. */
+export type SessionRole = 'session' | 'request' | 'action' | 'helper' | 'result' | 'other';
+
+/** Roles of every box of a session's graph: a request hangs from the root; what hangs from a request is an action or a helper. */
+export function sessionRoles(graph: Pick<ExecutionGraph, 'nodes'>): Map<string, SessionRole> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const roles = new Map<string, SessionRole>();
+  for (const node of graph.nodes) {
+    if (node.kind === 'root') roles.set(node.id, 'session');
+    else if (node.kind === 'result') roles.set(node.id, 'result');
+    else if (node.kind !== 'task') roles.set(node.id, 'other');
+    else {
+      const parent = byId.get(node.parent_id);
+      if (!parent || parent.kind !== 'task') roles.set(node.id, 'request');
+      else roles.set(node.id, node.agent_id.startsWith('helper:') ? 'helper' : 'action');
+    }
+  }
+  return roles;
+}
+
+/** The request's number ("t3" → 3), or null when the id does not say. */
+export function requestNumber(node: Pick<TaskGraphNode, 'task_id'>): number | null {
+  const match = /^t(\d+)$/.exec(node.task_id);
+  return match ? Number(match[1]) : null;
+}
+
+/** "helper:Explore" → "Explore". */
+export function helperType(agentId: string): string {
+  return agentId.startsWith('helper:') ? agentId.slice('helper:'.length) || 'helper' : agentId;
+}
+
+/** A short name for a box of a session's map: "Request 2: Fix the login", "Read 3 files", "Latest answer". */
+export function sessionNodeTitle(node: GraphNode, role: SessionRole | undefined): string {
+  if (node.kind === 'root') return 'Session';
+  if (node.kind === 'result') return 'Latest answer';
+  if (node.kind !== 'task') return 'Box';
+  if (role === 'request') {
+    const n = requestNumber(node);
+    return `${n === null ? 'Request' : `Request ${n}`}: ${node.title}`;
+  }
+  return node.title;
+}
+
+/** What a screen reader announces for a box of a session's map. */
+export function sessionAriaLabel(node: GraphNode, role: SessionRole | undefined, graph: Pick<ExecutionGraph, 'agents' | 'title'>): string {
+  const status = `Status: ${nodeStatus(node).label}`;
+  switch (node.kind) {
+    case 'root':
+      return [`Session: ${graph.title}`, agentName(node.agent_id, graph.agents), status].filter(Boolean).join('. ');
+    case 'result':
+      return `Latest answer. ${status}`;
+    case 'task':
+      if (role === 'request') return `${sessionNodeTitle(node, role)}. ${status}`;
+      if (role === 'helper') return `Helper (${helperType(node.agent_id)}): ${node.title.replace(/^helper:\s*/i, '')}. ${status}`;
+      return `Action: ${node.title}. ${status}`;
+    default:
+      return nodeAriaLabel(node, { ...graph, paused: false });
+  }
+}

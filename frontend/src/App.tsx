@@ -56,9 +56,9 @@ export function AppRoutes() {
         <Route path="workspace" element={<WorkspacePage />} />
         <Route path="workspace/:runId" element={<WorkspacePage />} />
         <Route path="work" element={<MyWorkPage />} />
-        {/* Claude Code sessions started outside Atelier (the Claude app, a terminal): shown read-only. */}
-        <Route path="claude-code" element={<ClaudeCodePage />} />
-        <Route path="claude-code/:sessionId" element={<ClaudeSessionPage />} />
+        {/* Personal coding agent: Claude Code sessions started outside Atelier (the Claude app, a terminal), read-only. */}
+        <Route path="coding-agent" element={<ClaudeCodePage />} />
+        <Route path="coding-agent/:sessionId" element={<ClaudeSessionPage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
         {/* My AI Team: profiles first; configuration is a secondary screen. */}
         <Route path="team" element={<TeamPage />} />
@@ -81,6 +81,8 @@ export function AppRoutes() {
         <Route path="agents/new" element={<Redirect to={() => '/team/new'} />} />
         <Route path="agents/:agentId" element={<Redirect to={(p) => `/team/${p.agentId}`} />} />
         <Route path="evals/*" element={<Redirect to={() => '/team'} />} />
+        <Route path="claude-code" element={<Redirect to={() => '/coding-agent'} />} />
+        <Route path="claude-code/:sessionId" element={<Redirect to={(p) => `/coding-agent/${encodeURIComponent(p.sessionId ?? '')}`} />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

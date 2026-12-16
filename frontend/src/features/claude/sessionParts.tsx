@@ -1,8 +1,11 @@
-// Small pieces shared by the Claude Code pages: status and source badges, lines changed, the
-// place a session works in. These sessions run in Claude Code itself; Atelier only shows them.
+// Small pieces shared by the personal coding agent pages: status and source badges, lines changed, the
+// place a session works in, what a working session is doing now and for how long. These sessions run in
+// Claude Code itself; Atelier only shows them.
 
-import type { ClaudeSession } from '../../api/types';
+import type { ClaudeSession, ClaudeSessionActivity } from '../../api/types';
 import { Badge } from '../../components/ui';
+import { parseTs } from '../../lib/format';
+import { useNow } from '../../lib/hooks';
 
 export function SessionStatusBadge({ status }: { status: ClaudeSession['status'] }) {
   return status === 'working' ? (
@@ -50,6 +53,47 @@ export function LinesChanged({ added, removed }: { added: number | null; removed
     <span className="whitespace-nowrap tabular-nums" title="Lines added and removed">
       <span className="text-emerald-700 dark:text-emerald-400">+{added ?? 0}</span>{' '}
       <span className="text-red-700 dark:text-red-400">−{removed ?? 0}</span>
+    </span>
+  );
+}
+
+/** What a working session is doing now: "Now: Ran pytest -q", "Thinking…", "Answered: …". Under a "Now" heading,
+ * `withNow: false` leaves out the repeated "Now:". */
+export function activityText(activity: ClaudeSessionActivity, { withNow = true }: { withNow?: boolean } = {}): string {
+  const text = activity.text.replace(/\s+/g, ' ').trim();
+  if (activity.state === 'thinking') return 'Thinking…';
+  if (activity.state === 'answered') return text ? `Answered: ${text}` : 'Answered';
+  if (!text) return 'Working…';
+  return withNow ? `Now: ${text}` : text;
+}
+
+/** "12 s", "3 min 05 s", "1 h 04 min": time spent on the current activity. */
+export function formatElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s} s`;
+  const minutes = Math.floor(s / 60);
+  if (minutes < 60) return `${minutes} min ${String(s % 60).padStart(2, '0')} s`;
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
+}
+
+/** Time since `since`, ticking every second (its own clock: the rest of the page does not re-render). */
+export function LiveTimer({ since, className }: { since: string | null; className?: string }) {
+  const now = useNow(1000, !!since);
+  const start = parseTs(since);
+  if (!start) return null;
+  return (
+    <span className={className ?? 'shrink-0 tabular-nums text-xs text-zinc-500 dark:text-zinc-400'} title="Time on this activity">
+      {formatElapsed((now - start.getTime()) / 1000)}
+    </span>
+  );
+}
+
+/** A pulsing green dot: this session is working right now. */
+export function LiveDot() {
+  return (
+    <span className="relative inline-flex h-2 w-2 shrink-0" aria-hidden>
+      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+      <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
     </span>
   );
 }

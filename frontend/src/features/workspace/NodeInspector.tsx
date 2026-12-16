@@ -1,6 +1,8 @@
 // Details of the selected box on the detailed map: who works on it and why, what it received,
 // what it produced, actions used, usage, errors, approvals (inline decision) and the technical runs behind it.
 // Everything shown comes from the graph, the run detail or the run's events.
+// For a coding agent session (source="session") it is read-only: only the box's own fields (request, answer,
+// details, tools used, duration, tokens); no run is fetched, no action is offered, no team profile is linked.
 
 import { useMemo, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -20,7 +22,7 @@ import type {
   RunEvent,
   TaskGraphNode,
 } from '../../api/types';
-import { Alert, Badge, Disclosure, IconButton, JsonBlock, Mono, RiskBadge } from '../../components/ui';
+import { Alert, Badge, CodeBlock, Disclosure, IconButton, JsonBlock, Mono, RiskBadge } from '../../components/ui';
 import { cx } from '../../lib/cx';
 import { formatCost, formatDateTime, formatDuration, formatTokens, parseTs } from '../../lib/format';
 import { useNow } from '../../lib/hooks';
@@ -32,7 +34,8 @@ import { FinalResult, TaskEnded } from './FinalResult';
 import { OutcomeBadge } from './ResultParts';
 import { cleanSummary, mergeNames, plainError, planTitles } from './steps';
 import { AgentAvatar } from './agentAvatar';
-import { agentName } from './graphText';
+import { agentName, requestNumber, sessionNodeTitle, sessionRoles, type SessionRole } from './graphText';
+import type { MapSource } from './OrchestrationCanvas';
 import { Markdown, shortenText } from '../../lib/markdown';
 
 export interface NodeInspectorProps {
@@ -44,9 +47,16 @@ export interface NodeInspectorProps {
   onClose: () => void;
   onApprovalDecided?: () => void;
   headingId?: string;
+  /** 'session': a coding agent session, read-only. */
+  source?: MapSource;
 }
 
 export function NodeInspector(props: NodeInspectorProps) {
+  if (props.source === 'session') return <SessionInspector {...props} />;
+  return <TaskNodeInspector {...props} />;
+}
+
+function TaskNodeInspector(props: NodeInspectorProps) {
   const { graph, nodeId, onClose, headingId } = props;
   const node = graph.nodes.find((n) => n.id === nodeId);
   const title = !node
@@ -184,13 +194,28 @@ function elapsed(startedAt: string | null, finishedAt: string | null, now: numbe
   return Math.max(0, (end - start.getTime()) / 1000);
 }
 
-function UsageGrid({ usage, startedAt, finishedAt, running, label }: { usage: NodeUsage; startedAt: string | null; finishedAt: string | null; running: boolean; label?: string }) {
+function UsageGrid({
+  usage,
+  startedAt,
+  finishedAt,
+  running,
+  label,
+  withCost = true,
+}: {
+  usage: NodeUsage;
+  startedAt: string | null;
+  finishedAt: string | null;
+  running: boolean;
+  label?: string;
+  /** false for a coding agent session (it runs on the owner's plan: no estimate is recorded). */
+  withCost?: boolean;
+}) {
   const now = useNow(1000, running);
   const duration = usage.duration_s ?? elapsed(startedAt, finishedAt, now);
   const items = [
     { label: 'Duration', value: formatDuration(duration), hint: running && usage.duration_s === null ? 'so far' : undefined },
     { label: 'Tokens in / out', value: `${formatTokens(usage.input_tokens)} / ${formatTokens(usage.output_tokens)}` },
-    { label: 'Usage estimate', value: formatCost(usage.cost_usd), hint: 'API-equivalent estimate, not billed' },
+    ...(withCost ? [{ label: 'Usage estimate', value: formatCost(usage.cost_usd), hint: 'API-equivalent estimate, not billed' }] : []),
     { label: 'Model turns · actions', value: `${usage.steps} · ${usage.tool_calls}` },
   ];
   return (
@@ -590,4 +615,285 @@ function RootResult({ graph, run }: { graph: ExecutionGraph; run?: RunDetailResp
     return <p className="text-sm text-zinc-500 dark:text-zinc-400">The final result appears here when the task is done.</p>;
   }
   return run.run.status === 'completed' ? <FinalResult run={run.run} names={names} /> : <TaskEnded run={run.run} names={names} projectId={graph.project_id} />;
+}
+
+// ------------------------------------------------------------------ a coding agent session (read-only)
+
+function SessionInspector({ graph, nodeId, onSelect, onClose, headingId }: NodeInspectorProps) {
+  const roles = useMemo(() => sessionRoles(graph), [graph]);
+  const node = graph.nodes.find((n) => n.id === nodeId);
+  const role = node ? roles.get(node.id) : undefined;
+  let title = 'Details';
+  if (node?.kind === 'root') title = 'Session';
+  else if (node?.kind === 'result') title = 'Latest answer';
+  else if (node?.kind === 'task') {
+    const number = role === 'request' ? requestNumber(node) : null;
+    title = role === 'request' ? (number === null ? 'Request' : `Request ${number}`) : role === 'helper' ? 'Helper' : 'Action';
+  }
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800">
+        <h2 id={headingId} className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          {title}
+        </h2>
+        <IconButton label="Close details" onClick={onClose}>
+          <X className="h-4 w-4" />
+        </IconButton>
+      </div>
+      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
+        {!node ? (
+          <p className="text-sm text-zinc-500">This box is no longer on the map.</p>
+        ) : node.kind === 'task' ? (
+          <SessionTaskDetails graph={graph} node={node} role={role ?? 'action'} roles={roles} onSelect={onSelect} />
+        ) : node.kind === 'root' ? (
+          <SessionRootDetails graph={graph} node={node} roles={roles} onSelect={onSelect} />
+        ) : node.kind === 'result' ? (
+          <SessionResultDetails graph={graph} node={node} roles={roles} onSelect={onSelect} />
+        ) : (
+          <Section title="What it would do">
+            <p className="text-sm text-zinc-700 dark:text-zinc-300">{describeAction(node.tool, node.args).title}</p>
+          </Section>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** A link to another box of the session's map (selects it). */
+function SessionNodeLink({ node, roles, onSelect }: { node: GraphNode; roles: Map<string, SessionRole>; onSelect: (id: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(node.id)}
+      className="inline-flex max-w-full items-center text-left text-sm font-medium text-accent-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 dark:text-accent-300"
+    >
+      <span className="truncate">{sessionNodeTitle(node, roles.get(node.id))}</span>
+    </button>
+  );
+}
+
+function SessionNodeList({ nodes, roles, onSelect, label }: { nodes: GraphNode[]; roles: Map<string, SessionRole>; onSelect: (id: string) => void; label?: string }) {
+  return (
+    <ol className="space-y-1" aria-label={label}>
+      {nodes.map((n) => (
+        <li key={n.id} className="flex items-center justify-between gap-2">
+          <SessionNodeLink node={n} roles={roles} onSelect={onSelect} />
+          <TaskStatusBadge status={n.status} />
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function ToolsUsed({ tools }: { tools: Record<string, number> }) {
+  const entries = Object.entries(tools ?? {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  if (entries.length === 0) return <p className="text-sm text-zinc-500 dark:text-zinc-400">No tool used.</p>;
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1" aria-label="Tools used">
+      {entries.map(([tool, count]) => (
+        <li key={tool} className="flex items-center gap-1.5 text-sm">
+          <Mono className="font-semibold text-zinc-900 dark:text-zinc-100">{tool}</Mono>
+          <span className="tabular-nums text-zinc-600 dark:text-zinc-400">×{count}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SessionTaskDetails({
+  graph,
+  node,
+  role,
+  roles,
+  onSelect,
+}: {
+  graph: ExecutionGraph;
+  node: TaskGraphNode;
+  role: SessionRole;
+  roles: Map<string, SessionRole>;
+  onSelect: (id: string) => void;
+}) {
+  const byId = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes]);
+  const request = role === 'request';
+  const parent = request ? undefined : byId.get(node.parent_id);
+  const before = node.depends_on.map((id) => byId.get(id)).filter((n): n is GraphNode => !!n);
+  const children = graph.nodes.filter((n): n is TaskGraphNode => n.kind === 'task' && n.parent_id === node.id);
+  const running = node.status === 'running';
+  const details = (node.input_summary ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const childHelpers = children.length > 0 && children.every((c) => roles.get(c.id) === 'helper' && c.depends_on.length === 0);
+
+  return (
+    <>
+      {request ? (
+        <Section title="Request">
+          <p className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-sm text-zinc-900 dark:text-zinc-100">{node.input_summary || node.title}</p>
+          <div className="mt-1.5">
+            <TaskStatusBadge status={node.status} />
+          </div>
+        </Section>
+      ) : (
+        <Section title={role === 'helper' ? 'What the helper did' : 'What Claude did'}>
+          <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{node.title}</p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <TaskStatusBadge status={node.status} />
+            {role === 'helper' && <Badge tone="slate">{agentName(node.agent_id, graph.agents)}</Badge>}
+          </div>
+        </Section>
+      )}
+
+      {node.error && (
+        <Alert tone="red" title="What went wrong">
+          <p className="whitespace-pre-wrap">{node.error}</p>
+        </Alert>
+      )}
+
+      {!request && details.length > 0 && (
+        <Section title="Details">
+          <ul aria-label="Details" className="space-y-0.5">
+            {details.map((line, index) => (
+              <li key={`${index}:${line}`} className="break-all text-zinc-700 dark:text-zinc-300">
+                <Mono className="text-xs">{line}</Mono>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      <Section title={request ? "Claude's answer" : 'Result'}>
+        {node.output_preview ? (
+          role === 'action' ? (
+            <CodeBlock maxHeight="max-h-64">{node.output_preview}</CodeBlock>
+          ) : (
+            <Prose>{node.output_preview}</Prose>
+          )
+        ) : (
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">{running ? 'Not finished yet.' : request ? 'No answer.' : 'No result.'}</p>
+        )}
+      </Section>
+
+      {parent && (
+        <Section title="Part of">
+          <SessionNodeLink node={parent} roles={roles} onSelect={onSelect} />
+        </Section>
+      )}
+
+      {before.length > 0 && (
+        <Section title="Comes after">
+          <ul className="space-y-0.5">
+            {before.map((n) => (
+              <li key={n.id}>
+                <SessionNodeLink node={n} roles={roles} onSelect={onSelect} />
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      {children.length > 0 && (
+        <Section title={childHelpers ? `Helpers (${children.length})` : `Actions (${children.length})`}>
+          <SessionNodeList nodes={children} roles={roles} onSelect={onSelect} label={childHelpers ? 'Helpers' : 'Actions'} />
+        </Section>
+      )}
+
+      <Section title="Tools used">
+        <ToolsUsed tools={node.tools_used} />
+      </Section>
+
+      <Section title="Usage">
+        <UsageGrid usage={node.usage} startedAt={node.started_at} finishedAt={node.finished_at} running={running} withCost={false} />
+        {(node.started_at || node.finished_at) && (
+          <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+            {node.started_at && `Started ${formatDateTime(node.started_at)}`}
+            {node.finished_at && `${node.started_at ? ' · finished' : 'Finished'} ${formatDateTime(node.finished_at)}`}
+          </p>
+        )}
+      </Section>
+    </>
+  );
+}
+
+function SessionRootDetails({
+  graph,
+  node,
+  roles,
+  onSelect,
+}: {
+  graph: ExecutionGraph;
+  node: RootGraphNode;
+  roles: Map<string, SessionRole>;
+  onSelect: (id: string) => void;
+}) {
+  const requests = graph.nodes.filter((n): n is TaskGraphNode => n.kind === 'task' && roles.get(n.id) === 'request');
+  const truncated = (graph as ExecutionGraph & { truncated?: boolean }).truncated === true;
+  return (
+    <>
+      <Section title="About">
+        <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{graph.title}</p>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <TaskStatusBadge status={node.status} />
+          <Badge tone="slate">{agentName(node.agent_id, graph.agents) || node.label}</Badge>
+        </div>
+        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Read-only: this session runs in Claude Code, not in Atelier.</p>
+      </Section>
+      {node.error && (
+        <Alert tone="red" title="What went wrong">
+          <p className="whitespace-pre-wrap">{node.error}</p>
+        </Alert>
+      )}
+      <Section title={`Requests (${requests.length})`}>
+        {truncated && <p className="mb-1 text-xs text-zinc-500 dark:text-zinc-400">Earlier requests of this long session are not on the map.</p>}
+        {requests.length === 0 ? (
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">No request yet.</p>
+        ) : (
+          <SessionNodeList nodes={requests} roles={roles} onSelect={onSelect} label="Requests" />
+        )}
+      </Section>
+      <Section title="Usage">
+        <UsageGrid usage={node.usage} startedAt={node.started_at} finishedAt={node.finished_at} running={node.status === 'running'} withCost={false} />
+      </Section>
+    </>
+  );
+}
+
+function SessionResultDetails({
+  graph,
+  node,
+  roles,
+  onSelect,
+}: {
+  graph: ExecutionGraph;
+  node: ResultGraphNode;
+  roles: Map<string, SessionRole>;
+  onSelect: (id: string) => void;
+}) {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const sources = graph.edges
+    .filter((e) => e.kind === 'consolidates' && e.target === node.id)
+    .map((e) => byId.get(e.source))
+    .filter((n): n is GraphNode => !!n);
+  return (
+    <>
+      <Section title="Status">
+        <TaskStatusBadge status={node.status} />
+        {node.status === 'pending' && <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Claude is still working on the last request.</p>}
+      </Section>
+      {sources.length > 0 && (
+        <Section title="From">
+          <ul className="space-y-0.5">
+            {sources.map((source) => (
+              <li key={source.id}>
+                <SessionNodeLink node={source} roles={roles} onSelect={onSelect} />
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      <Section title="Answer">
+        {node.output_preview ? <Prose>{node.output_preview}</Prose> : <p className="text-sm text-zinc-500 dark:text-zinc-400">No answer yet.</p>}
+      </Section>
+    </>
+  );
 }

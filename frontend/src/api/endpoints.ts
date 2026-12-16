@@ -3,6 +3,7 @@
 import { api, buildUrl } from './client';
 import type {
   ClaudeSessionDetail,
+  ClaudeSessionGraph,
   ClaudeSessionList,
   ClaudeSessionListParams,
   CreateProjectRequest,
@@ -104,7 +105,7 @@ export const listExecutions = (params: ExecutionListParams = {}) =>
     limit: params.limit,
   });
 
-// Claude Code sessions started outside Atelier (read-only: Atelier only shows them)
+// The personal coding agent: Claude Code sessions started outside Atelier (read-only: Atelier only shows them)
 export const listClaudeSessions = (params: ClaudeSessionListParams = {}) =>
   api.get<ClaudeSessionList>('/api/claude-sessions', {
     project_id: params.project_id,
@@ -113,6 +114,8 @@ export const listClaudeSessions = (params: ClaudeSessionListParams = {}) =>
     offset: params.offset,
   });
 export const getClaudeSession = (id: string) => api.get<ClaudeSessionDetail>(`/api/claude-sessions/${enc(id)}`);
+/** The session as a graph, for the detailed map (read-only). */
+export const getClaudeSessionGraph = (id: string) => api.get<ClaudeSessionGraph>(`/api/claude-sessions/${enc(id)}/graph`);
 
 // approvals
 export const listApprovals = (status: 'pending' | 'all' | string = 'pending', limit = 100) =>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ExecutionGraph } from '../../api/types';
+import { sessionGraph } from '../claude/testFixtures';
 import { task, workspaceGraph } from '../../test/graphFixtures';
 import { LAYOUT, MAIN_LANE, layoutGraph } from './graphLayout';
 
@@ -127,5 +128,68 @@ describe('layoutGraph: robustness and determinism', () => {
     const layout = layoutGraph(graph);
     expect(layout.byId.get('result')!.column).toBe(1);
     expect(layout.width).toBeGreaterThan(0);
+  });
+});
+
+describe('layoutGraph: stacked sub-lanes (a coding agent session)', () => {
+  const STACKED = { subLanes: 'stacked' } as const;
+  const T1 = 'task:s1:t1';
+  const T2 = 'task:s1:t2';
+
+  it('keeps the requests in a row and hangs each request’s actions straight under it, first at the top', () => {
+    const layout = layoutGraph(sessionGraph(), STACKED);
+    const at = (id: string) => layout.byId.get(id)!;
+    expect([at('run:s1').column, at(T1).column, at(T2).column, at('result:s1').column]).toEqual([0, 1, 2, 3]);
+    const request = at(T2);
+    const [a1, a2, a3] = [at(`${T2}:a1`), at(`${T2}:a2`), at(`${T2}:a3`)];
+    for (const action of [a1, a2, a3]) expect(action.x).toBe(request.x);
+    expect(a1.y).toBeGreaterThan(request.y + request.height);
+    expect(a2.y).toBe(a1.y + a1.height + LAYOUT.rowGap);
+    expect(a3.y).toBe(a2.y + a2.height + LAYOUT.rowGap);
+    expect([a1.row, a2.row, a3.row]).toEqual([0, 1, 2]);
+    // The helper of request 1 hangs under request 1.
+    expect(at(`${T1}:h1`).x).toBe(at(T1).x);
+  });
+
+  it('draws one band per request, side by side under the main lane, without overlap', () => {
+    const layout = layoutGraph(sessionGraph(), STACKED);
+    const [helpers, actions] = [layout.lanes.find((l) => l.parentId === T1)!, layout.lanes.find((l) => l.parentId === T2)!];
+    expect(actions.taskIds).toEqual([`${T2}:a1`, `${T2}:a2`, `${T2}:a3`]);
+    expect(helpers.y).toBe(actions.y);
+    expect(helpers.x + helpers.width).toBeLessThan(actions.x);
+    expect(actions.x).toBe(layout.byId.get(T2)!.x - LAYOUT.lanePadding);
+    const last = layout.byId.get(`${T2}:a3`)!;
+    expect(last.y + last.height).toBeLessThanOrEqual(actions.y + actions.height);
+    expect(layout.height).toBeGreaterThanOrEqual(actions.y + actions.height);
+  });
+
+  it('connects a request to its first action, and each action to the next, with straight vertical lines', () => {
+    const layout = layoutGraph(sessionGraph(), STACKED);
+    const request = layout.byId.get(T2)!;
+    const first = layout.byId.get(`${T2}:a1`)!;
+    const centre = request.x + request.width / 2;
+    const start = layout.edges.find((e) => e.source === T2 && e.target === first.id)!;
+    expect(start.path.startsWith(`M ${centre} ${request.y + request.height} C ${centre} `)).toBe(true);
+    expect(start.path.endsWith(`${centre} ${first.y}`)).toBe(true);
+    const next = layout.edges.find((e) => e.source === first.id)!;
+    expect(next.path.startsWith(`M ${centre} ${first.y + first.height}`)).toBe(true);
+  });
+
+  it('stacks a deeper lane below its parent’s band, in the same column', () => {
+    const graph = sessionGraph();
+    graph.nodes.push(task('deep', { plan_id: 'session', parent_id: `${T2}:a2`, title: 'Nested' }));
+    const layout = layoutGraph(graph, STACKED);
+    const band = layout.lanes.find((l) => l.parentId === T2)!;
+    const deep = layout.lanes.find((l) => l.parentId === `${T2}:a2`)!;
+    expect(deep.depth).toBe(2);
+    expect(deep.y).toBeGreaterThanOrEqual(band.y + band.height);
+    expect(layout.byId.get('deep')!.x).toBe(layout.byId.get(T2)!.x);
+  });
+
+  it('leaves the default layout (Live Workspace) as it was: bands laid out left to right', () => {
+    const layout = layoutGraph(sessionGraph());
+    const [a1, a2] = [layout.byId.get(`${T2}:a1`)!, layout.byId.get(`${T2}:a2`)!];
+    expect(a2.x).toBe(a1.x + PITCH);
+    expect(a2.y).toBe(a1.y);
   });
 });
