@@ -1,9 +1,10 @@
-// One session of the personal coding agent (Claude Code), read-only. While it works, a "Now" panel says what it is
-// doing and for how long, with its last actions. Two views, like the Live Workspace: Steps (what the owner typed,
-// Claude's answers and each tool it used, oldest first, grouped by request) and Detailed map (the session as a
-// graph: requests in a row, each one's actions flowing down from it). It runs in Claude Code, not in Atelier: no
-// approvals, no stop button. While it works the page refreshes (steps every 3 s, map every 2 s) without moving
-// what is on screen.
+// One session of the personal coding agent (Claude Code), read-only, with its own agent name (e.g. "Nova", which the
+// owner can rename). While it works, a "Now" panel says what its agent is doing and for how long, with its last
+// actions. Two views, like the Live Workspace: Steps (what the owner typed, the agent's answers and each tool it
+// used, oldest first, grouped by request) and Detailed map (the session as a graph: requests in a row, each one's
+// actions flowing down from it). It runs outside Atelier: no approvals, no stop button; a message can be sent into
+// it from the box under the steps. While it works (or a message sent from here runs) the page refreshes (steps
+// every 3 s, map every 2 s) without moving what is on screen.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useParams } from 'react-router-dom';
@@ -15,15 +16,16 @@ import { qk } from '../api/keys';
 import type { ClaudeSession, ClaudeSessionGraph, ClaudeSessionItem, TaskGraphNode } from '../api/types';
 import { Page } from '../components/Page';
 import { Badge, ButtonLink, CodeBlock, Disclosure, EmptyState, ErrorState, JsonBlock, LoadingState, Mono } from '../components/ui';
-import { LinesChanged, LiveTimer, SessionStatusBadge, SourceBadge, activityText } from '../features/claude/sessionParts';
+import { SessionAgentName } from '../features/claude/SessionAgentName';
+import { SessionComposer, useSessionMessages } from '../features/claude/SessionComposer';
+import { LinesChanged, LiveTimer, SessionStatusBadge, SourceBadge, nowText, sessionAgent } from '../features/claude/sessionParts';
 import { sessionRoles } from '../features/workspace/graphText';
 import { MapView } from '../features/workspace/MapView';
 import { ViewSwitch, type WorkspaceView } from '../features/workspace/TaskHeader';
+import { useAgentNames } from '../lib/agentName';
 import { formatDateTime, formatRelative, formatTime } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Markdown } from '../lib/markdown';
-
-const BACK = { to: '/coding-agent', label: 'Personal coding agent' };
 
 /** The chosen view, remembered per browser (apart from the Live Workspace's). */
 export const SESSION_VIEW_STORAGE_KEY = 'pae.coding-agent.view';
@@ -52,11 +54,16 @@ export function ClaudeSessionPage() {
 }
 
 function SessionScreen({ sessionId }: { sessionId: string }) {
+  const names = useAgentNames();
+  const back = { to: '/coding-agent', label: names.section };
+  // A message sent from here that still runs counts as working: the steps and the map follow it live.
+  const messages = useSessionMessages(sessionId);
+  const sending = messages.running;
   const query = useQuery({
     queryKey: qk.claudeSession(sessionId),
     queryFn: () => getClaudeSession(sessionId),
     enabled: !!sessionId,
-    refetchInterval: (q) => (q.state.data?.session.status === 'working' ? 3_000 : false),
+    refetchInterval: (q) => (q.state.data?.session.status === 'working' || sending ? 3_000 : false),
   });
   const [view, setView] = useState<WorkspaceView>(initialView);
   const changeView = (next: WorkspaceView) => {
@@ -64,7 +71,7 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
     storeView(next);
   };
   const [selected, setSelected] = useState<string | null>(null);
-  const working = query.data?.session.status === 'working';
+  const working = query.data?.session.status === 'working' || sending;
   const graphQuery = useQuery({
     queryKey: qk.claudeSessionGraph(sessionId),
     queryFn: () => getClaudeSessionGraph(sessionId),
@@ -75,7 +82,7 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
 
   if (query.isPending) {
     return (
-      <Page title="Personal coding agent" back={BACK}>
+      <Page title={names.section} back={back}>
         <LoadingState label="Loading the session…" />
       </Page>
     );
@@ -83,12 +90,12 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
   if (query.isError) {
     const notFound = query.error instanceof ApiError && query.error.status === 404;
     return (
-      <Page title="Personal coding agent" back={BACK}>
+      <Page title={names.section} back={back}>
         {notFound ? (
           <EmptyState
             icon={<SquareTerminal className="h-5 w-5" aria-hidden />}
             title="This session was not found."
-            action={<ButtonLink to={BACK.to}>All sessions</ButtonLink>}
+            action={<ButtonLink to={back.to}>All sessions</ButtonLink>}
           />
         ) : (
           <ErrorState error={query.error} title="This session could not be loaded." onRetry={() => void query.refetch()} />
@@ -99,17 +106,21 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
 
   const { session, items, truncated, files_changed: files } = query.data;
   const map = view === 'map';
+  const agent = sessionAgent(session);
+  // Where the session runs: the coding agent's name when the owner chose one (never "Claude Code" here).
+  const runsIn = names.custom || 'your coding agent';
   return (
     <Page
       wide={map}
       title={session.title || 'Session without a title'}
-      documentTitle={`${session.title || 'Session'} · Personal coding agent`}
-      back={BACK}
-      description="Read-only: this session runs in Claude Code, not in Atelier."
+      aside={<SessionAgentName session={session} />}
+      documentTitle={`${session.title || 'Session'} · ${names.section}`}
+      back={back}
+      description={`Read-only: this session runs in ${runsIn}, not in Atelier.`}
     >
       <div className={map ? 'space-y-4' : 'mx-auto max-w-4xl space-y-4'}>
         <div className="max-w-4xl space-y-4">
-          <NowPanel session={session} items={items} />
+          <NowPanel session={session} items={items} agent={agent} />
 
           <section aria-label="About this session" className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -169,7 +180,15 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
           <ViewSwitch view={view} onChange={changeView} />
         </div>
 
-        {map ? <SessionMap query={graphQuery} selected={selected} onSelectedChange={setSelected} /> : <SessionTimeline items={items} truncated={truncated} />}
+        {map ? (
+          <SessionMap query={graphQuery} selected={selected} onSelectedChange={setSelected} runsIn={runsIn} />
+        ) : (
+          <SessionTimeline items={items} truncated={truncated} agent={agent} />
+        )}
+
+        <div className="max-w-4xl">
+          <SessionComposer sessionId={sessionId} agent={agent} brand={names.custom} messages={messages.query} />
+        </div>
       </div>
     </Page>
   );
@@ -179,12 +198,12 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
 
 type ToolEntry = Extract<ClaudeSessionItem, { kind: 'tool' }>;
 
-/** Like Claude Code's own status line: what it is doing now, for how long, and its last 5 actions. */
-function NowPanel({ session, items }: { session: ClaudeSession; items: ClaudeSessionItem[] }) {
+/** Like Claude Code's own status line: what the session's agent is doing now, for how long, and its last 5 actions. */
+function NowPanel({ session, items, agent }: { session: ClaudeSession; items: ClaudeSessionItem[]; agent: string }) {
   const headingId = useId();
   if (session.status !== 'working') return null;
   const activity = session.activity;
-  const text = activity ? activityText(activity, { withNow: false }) : 'Working…';
+  const text = nowText(agent, activity);
   const tools = items.filter((item): item is ToolEntry => item.kind === 'tool').slice(-5);
   return (
     <section
@@ -254,10 +273,12 @@ function SessionMap({
   query,
   selected,
   onSelectedChange,
+  runsIn,
 }: {
   query: UseQueryResult<ClaudeSessionGraph>;
   selected: string | null;
   onSelectedChange: (id: string | null) => void;
+  runsIn: string;
 }) {
   const graph = query.data;
   const liveId = useMemo(() => (graph ? liveNodeOf(graph) : null), [graph]);
@@ -272,7 +293,7 @@ function SessionMap({
   return (
     <div className="space-y-2">
       {graph.truncated && <p className="text-xs text-zinc-500 dark:text-zinc-400">Earlier requests of this long session are not on the map.</p>}
-      <MapView graph={graph} selected={selected} onSelectedChange={onSelectedChange} source="session" liveId={liveId} />
+      <MapView graph={graph} selected={selected} onSelectedChange={onSelectedChange} source="session" liveId={liveId} sessionRunsIn={runsIn} />
     </div>
   );
 }
@@ -314,7 +335,7 @@ export function groupByRequest(items: ClaudeSessionItem[], keys: string[] = item
   return groups;
 }
 
-function SessionTimeline({ items, truncated }: { items: ClaudeSessionItem[]; truncated: boolean }) {
+function SessionTimeline({ items, truncated, agent }: { items: ClaudeSessionItem[]; truncated: boolean; agent: string }) {
   const listRef = useRef<HTMLOListElement>(null);
   useScrollAnchor(listRef, items);
   const groups = groupByRequest(items);
@@ -332,7 +353,7 @@ function SessionTimeline({ items, truncated }: { items: ClaudeSessionItem[]; tru
         <ol ref={listRef} aria-label="Session" className="space-y-6" style={{ overflowAnchor: 'none' }}>
           {groups.map((group) => (
             <li key={group.key}>
-              <RequestSection group={group} />
+              <RequestSection group={group} agent={agent} />
             </li>
           ))}
         </ol>
@@ -341,7 +362,7 @@ function SessionTimeline({ items, truncated }: { items: ClaudeSessionItem[]; tru
   );
 }
 
-function RequestSection({ group }: { group: RequestGroup }) {
+function RequestSection({ group, agent }: { group: RequestGroup; agent: string }) {
   const headingId = useId();
   return (
     <section aria-labelledby={headingId}>
@@ -352,7 +373,7 @@ function RequestSection({ group }: { group: RequestGroup }) {
       <ol aria-labelledby={headingId} className="space-y-3">
         {group.entries.map(({ item, key }) => (
           <li key={key} data-key={key}>
-            {item.kind === 'prompt' ? <PromptItem text={item.text} at={item.at} /> : item.kind === 'reply' ? <ReplyItem text={item.text} at={item.at} /> : <ToolItem item={item} />}
+            {item.kind === 'prompt' ? <PromptItem text={item.text} at={item.at} /> : item.kind === 'reply' ? <ReplyItem text={item.text} at={item.at} speaker={agent} /> : <ToolItem item={item} />}
           </li>
         ))}
       </ol>
@@ -383,12 +404,12 @@ function PromptItem({ text, at }: { text: string; at: string | null }) {
   );
 }
 
-/** Claude's answer, its Markdown shown as formatting (React elements only, never raw HTML). */
-function ReplyItem({ text, at }: { text: string; at: string | null }) {
+/** The agent's answer, its Markdown shown as formatting (React elements only, never raw HTML). */
+function ReplyItem({ text, at, speaker }: { text: string; at: string | null; speaker: string }) {
   return (
     <div className="min-w-0">
       <p className="mb-0.5 flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
-        Claude <When at={at} />
+        {speaker} <When at={at} />
       </p>
       <Markdown text={text} />
     </div>

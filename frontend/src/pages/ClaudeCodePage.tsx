@@ -1,7 +1,8 @@
-// Personal coding agent: the sessions the owner starts in Claude Code itself (the Claude app or `claude` in a
-// terminal). Working sessions first under "Live now", with what each is doing and for how long; then the
-// others, grouped by project (or folder), newest first. Read-only: Atelier shows them, it does not control
-// them. The search lives in the address bar (?q=…), the project comes from the top bar.
+// Personal coding agent (named after the agent once the owner names it): the sessions the owner starts in Claude
+// Code itself (the Claude app or `claude` in a terminal), each with its own agent name ("Nova"). Working sessions
+// first under "Live now", with what each agent is doing and for how long; then the others, grouped by project (or
+// folder), newest first. Read-only: Atelier shows them, it does not control them. The search lives in the address
+// bar (?q=…), the project comes from the top bar.
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -12,8 +13,9 @@ import { qk } from '../api/keys';
 import type { ClaudeSession, ClaudeSessionListParams } from '../api/types';
 import { Page } from '../components/Page';
 import { Badge, Button, EmptyState, ErrorState, Input, LoadingState, Spinner } from '../components/ui';
-import { LinesChanged, LiveDot, LiveTimer, SessionStatusBadge, SourceBadge, activityText, sessionPlace } from '../features/claude/sessionParts';
+import { AgentChip, LinesChanged, LiveDot, LiveTimer, SessionStatusBadge, SourceBadge, activityText, sessionAgent, sessionPlace } from '../features/claude/sessionParts';
 import { ProjectFilterNote, useProjectSelection } from '../features/projects/ProjectContext';
+import { useAgentNames } from '../lib/agentName';
 import { cx } from '../lib/cx';
 import { formatDateTime, formatRelative, truncate } from '../lib/format';
 import { useDebounced, useNow } from '../lib/hooks';
@@ -25,6 +27,7 @@ export function ClaudeCodePage() {
   const [search, setSearch] = useState(params.get('q') ?? '');
   const q = useDebounced(search.trim(), 300);
   const { projectId } = useProjectSelection();
+  const names = useAgentNames();
 
   const setQuery = (value: string) =>
     setParams(
@@ -74,7 +77,14 @@ export function ClaudeCodePage() {
   const groups = useMemo(() => groupSessions(items.filter((session) => session.status !== 'working')), [items]);
 
   return (
-    <Page title="Personal coding agent" description="Every session of your coding agent, Claude Code, as it happens. Read-only.">
+    <Page
+      title={names.section}
+      description={
+        names.custom
+          ? `Every session of ${names.custom}, as it happens. Read-only.`
+          : 'Every session of your coding agent, as it happens. Read-only.'
+      }
+    >
       <div className="mx-auto max-w-5xl space-y-4">
         <ProjectFilterNote />
         <div className="flex flex-wrap items-center gap-3">
@@ -94,7 +104,7 @@ export function ClaudeCodePage() {
           <ErrorState error={sessions.error} title="Your sessions could not be loaded." onRetry={() => void sessions.refetch()} />
         ) : first && !first.available ? (
           <Box>
-            <EmptyState icon={<SquareTerminal className="h-5 w-5" aria-hidden />} title="Claude Code's sessions folder was not found on this PC." />
+            <EmptyState icon={<SquareTerminal className="h-5 w-5" aria-hidden />} title="Your coding agent's sessions folder was not found on this PC." />
           </Box>
         ) : items.length === 0 ? (
           <Box>
@@ -190,6 +200,7 @@ function lastPromptLine(session: ClaudeSession): string | null {
 }
 
 function SessionRow({ session, now }: { session: ClaudeSession; now: number }) {
+  const agent = sessionAgent(session);
   const place = sessionPlace(session);
   const prompt = lastPromptLine(session);
   const working = session.status === 'working';
@@ -202,6 +213,7 @@ function SessionRow({ session, now }: { session: ClaudeSession; now: number }) {
               <LiveDot />
             </span>
           )}
+          <AgentChip name={agent} />
           <Link
             to={`/coding-agent/${encodeURIComponent(session.id)}`}
             className={cx(
@@ -214,7 +226,7 @@ function SessionRow({ session, now }: { session: ClaudeSession; now: number }) {
         </div>
         {working && session.activity && (
           <p className="mt-0.5 flex min-w-0 items-center gap-2 text-sm text-emerald-800 dark:text-emerald-300">
-            <span className="min-w-0 truncate">{activityText(session.activity)}</span>
+            <span className="min-w-0 truncate">{`${agent} · ${activityText(session.activity)}`}</span>
             <LiveTimer since={session.activity.since} />
           </p>
         )}

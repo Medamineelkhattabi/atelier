@@ -17,6 +17,11 @@ export function avatarFill(agentId: string): string {
   return SVG_FILL[avatarIndex(agentId)]!;
 }
 
+/** The same colour as a background class, for HTML. */
+export function avatarBg(agentId: string): string {
+  return HTML_BG[avatarIndex(agentId)]!;
+}
+
 export function AgentAvatar({ agentId, name, size = 'md', className }: { agentId: string; name: string; size?: 'sm' | 'md'; className?: string }) {
   return (
     <span
@@ -25,7 +30,7 @@ export function AgentAvatar({ agentId, name, size = 'md', className }: { agentId
       className={cx(
         'inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white dark:ring-zinc-900',
         size === 'sm' ? 'h-6 w-6 text-[0.65rem]' : 'h-8 w-8 text-xs',
-        HTML_BG[avatarIndex(agentId)],
+        avatarBg(agentId),
         className,
       )}
     >

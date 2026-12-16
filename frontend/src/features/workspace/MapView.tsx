@@ -18,6 +18,7 @@ export function MapView({
   onDecided,
   source = 'task',
   liveId = null,
+  sessionRunsIn,
 }: {
   graph: ExecutionGraph;
   run?: RunDetailResponse;
@@ -30,6 +31,8 @@ export function MapView({
   source?: MapSource;
   /** The box happening right now: drawn live and kept in view while the owner has not moved the map. */
   liveId?: string | null;
+  /** A session only: what it runs in, as the owner calls it (for the read-only note of its details). */
+  sessionRunsIn?: string;
 }) {
   const inspectorRef = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<string | null>(null);
@@ -88,6 +91,7 @@ export function MapView({
             headingId={headingId}
             onApprovalDecided={onDecided}
             source={source}
+            sessionRunsIn={sessionRunsIn}
           />
         </aside>
       )}

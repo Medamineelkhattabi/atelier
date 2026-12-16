@@ -69,7 +69,7 @@ class Providers:
         builtin = {
             "id": "claude-code",
             "provider": "claude-code",
-            "name": "Claude Code",
+            "name": (self.settings.get("coding_agent.name") or "").strip() or "Claude Code",
             "builtin": True,
             "installed": bool(claude["cli_path"]),
             "signed_in": claude["configured"],

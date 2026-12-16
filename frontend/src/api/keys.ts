@@ -10,6 +10,7 @@ export const qk = {
   claudeSessionPages: (params: ClaudeSessionListParams) => ['claude-sessions', 'pages', params] as const,
   claudeSession: (id: string) => ['claude-sessions', 'detail', id] as const,
   claudeSessionGraph: (id: string) => ['claude-sessions', 'graph', id] as const,
+  claudeSessionMessages: (id: string) => ['claude-sessions', 'messages', id] as const,
   // agent workspace
   workspace: ['workspace'] as const,
   executions: ['workspace', 'executions'] as const,

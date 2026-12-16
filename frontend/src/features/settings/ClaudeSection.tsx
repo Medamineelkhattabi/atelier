@@ -3,7 +3,7 @@
 
 import { Card, CardBody, CardHeader, Disclosure, ErrorState, KeyValue, LoadingState, Mono } from '../../components/ui';
 import { formatDateTime } from '../../lib/format';
-import { providerLabel } from '../../lib/status';
+import { useProviderLabel } from '../../lib/agentName';
 import { aiAccess, usageBlock } from '../onboarding/aiAccess';
 import { ClaudeConnection, useAiAccess } from '../onboarding/ClaudeConnection';
 import { useSettings } from './SettingsForm';
@@ -18,6 +18,7 @@ const AUTH_TEXT: Record<string, string> = {
 export function ClaudeSection() {
   const { query, state } = useAiAccess();
   const settings = useSettings();
+  const providerLabel = useProviderLabel();
   const claude = query.data?.items.find((p) => p.name === 'claude-code');
   const claudeState = aiAccess(query.data?.items, 'claude-code');
   const usage = usageBlock(claude);

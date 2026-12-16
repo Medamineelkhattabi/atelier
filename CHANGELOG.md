@@ -2,6 +2,11 @@
 
 ## 2026-12-16
 
+- **Talk to a session from Atelier.** A session's page has a message box: the message runs in that same Claude Code
+  session, with your own Claude Code, in the session's folder and mode, and the reply shows live. Anything Claude
+  Code would ask you about is refused, and a session working in Claude Code can't receive one.
+- **Name your coding agent.** Settings › Account › "Your coding agent's name" renames Claude Code everywhere in the
+  interface.
 - **Your personal coding agent in Atelier.** Every session you start in Claude Code (desktop app or terminal) shows
   on the new Personal coding agent page, live and read-only, filed under its project, with the same Steps and
   Detailed map views as an Atelier task: one step per request, a branch per helper, files changed.

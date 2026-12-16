@@ -137,6 +137,14 @@ export function sessionRoles(graph: Pick<ExecutionGraph, 'nodes'>): Map<string, 
   return roles;
 }
 
+/** The name of a session's agent on its map (e.g. "Nova"): the graph's coding agent, else its root's label; "" when
+ * the graph does not say. */
+export function sessionAgentName(graph: Pick<ExecutionGraph, 'agents' | 'nodes'>): string {
+  const root = graph.nodes.find((n) => n.kind === 'root');
+  const fromRoot = root?.kind === 'root' ? (root.agent_id && graph.agents[root.agent_id]?.name) || root.label : '';
+  return (graph.agents['coding-agent']?.name || fromRoot || '').trim();
+}
+
 /** The request's number ("t3" → 3), or null when the id does not say. */
 export function requestNumber(node: Pick<TaskGraphNode, 'task_id'>): number | null {
   const match = /^t(\d+)$/.exec(node.task_id);

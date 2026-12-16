@@ -39,6 +39,10 @@ DEFAULTS: dict[str, Any] = {
     "permissions.mode": "ask",
     # The owner's name, so the team addresses the owner correctly (the Claude account may show another name).
     "owner.name": "",
+    # The name the owner gives their coding agent (Claude Code) in the interface; empty: "Claude Code".
+    "coding_agent.name": "",
+    # A name per session of the coding agent, chosen by the owner ({session id: name}); others get one picked once.
+    "coding_agent.session_names": {},
     # Integrations
     "http.allowed_domains": [
         "docs.python.org",

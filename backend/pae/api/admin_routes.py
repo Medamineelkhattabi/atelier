@@ -246,6 +246,15 @@ async def patch_settings(body: dict, request: Request, identity: dict = Auth) ->
             raise HTTPException(status_code=400, detail="permissions.mode must be ask, auto or all")
         if key == "owner.name" and (len(value or "") > 80 or "\n" in (value or "")):
             raise HTTPException(status_code=400, detail="owner.name: one line, at most 80 characters")
+        if key == "coding_agent.name" and (len(value or "") > 60 or "\n" in (value or "")):
+            raise HTTPException(status_code=400, detail="coding_agent.name: one line, at most 60 characters")
+        if key == "coding_agent.session_names" and not all(
+            isinstance(k, str) and isinstance(v, str) and len(v) <= 40 and "\n" not in v
+            for k, v in (value or {}).items()
+        ):
+            raise HTTPException(
+                status_code=400, detail="coding_agent.session_names: {session id: name of at most 40 characters}"
+            )
         if key == "engines.agents":
             problem = engines_problem(value or {})
             if problem:

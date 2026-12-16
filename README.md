@@ -103,8 +103,8 @@ agent** page as it happens: the live ones first, with what Claude is doing right
 one section per project. Its page has the same two
 views as an Atelier task: **Steps** (each request with Claude's replies, every action and the files it changed) and
 the **Detailed map** (one step per request, each leading to the connected chain of its actions, the one running
-now highlighted, then the final answer). These sessions are read-only in Atelier: they keep
-running in Claude Code. To hand a task to Atelier's team from Claude Code, use the built-in connection: just
+now highlighted, then the final answer). From a session's page you can also send it a message:
+it runs in that same Claude Code session, in its folder and its own mode, and you watch the reply arrive. To hand a task to Atelier's team from Claude Code, use the built-in connection: just
 ask "give this to Atelier".
 
 ### And everything else a serious tool needs

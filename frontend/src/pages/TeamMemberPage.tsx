@@ -35,7 +35,8 @@ import { AbilityList, ChangeBadges, MemberStateNote, WorksWithLinks, useTeamData
 import { canChange, deliverables, memberAbilities, memberChangeSummary, memberState, reportsOutcome } from '../features/team/teamText';
 import { COORDINATOR_ID, INTERNAL_AGENTS, plainTaskText, workStatus } from '../lib/plain';
 import { formatDateTime, formatRelative, truncate } from '../lib/format';
-import { SCRIPTED_LABEL, providerLabel } from '../lib/status';
+import { useAgentName, useAgentNames, useProviderLabel } from '../lib/agentName';
+import { SCRIPTED_LABEL } from '../lib/status';
 
 const BACK = { to: '/team', label: 'My AI Team' };
 
@@ -43,6 +44,7 @@ export function TeamMemberPage() {
   const { agentId = '' } = useParams();
   const query = useQuery({ queryKey: qk.agent(agentId), queryFn: () => getAgent(agentId), enabled: !!agentId });
   const { agents, tools } = useTeamData();
+  const providerLabel = useProviderLabel();
 
   if (query.isPending) {
     return (
@@ -248,13 +250,14 @@ interface EngineChoice {
 /** Which agent the team member runs on: Claude Code (the platform default) or an installed ACP agent. */
 function RunsOn({ agent }: { agent: Agent }) {
   const headingId = useId();
+  const engineName = useAgentName();
   if (agent.id === COORDINATOR_ID) {
     return (
       <Card>
         <CardBody className="space-y-1 text-sm text-zinc-700 dark:text-zinc-300">
           <SectionTitle id={headingId}>Runs on</SectionTitle>
-          <p className="font-medium text-zinc-900 dark:text-zinc-100">Claude Code</p>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400">The Coordinator plans with tools only Claude Code can use today.</p>
+          <p className="font-medium text-zinc-900 dark:text-zinc-100">{engineName}</p>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">The Coordinator plans with tools only {engineName} can use today.</p>
         </CardBody>
       </Card>
     );
@@ -266,10 +269,12 @@ function EnginePicker({ agent, headingId }: { agent: Agent; headingId: string })
   const queryClient = useQueryClient();
   const { notify } = useToast();
   const engines = useEngines();
+  const agentNames = useAgentNames();
+  const providerLabel = useProviderLabel();
   const list = orderedEngines(engines.data?.items);
   const claude = list.find((e) => e.builtin);
   const choices: EngineChoice[] = [
-    { value: CLAUDE_CODE_CHOICE, name: claude?.name ?? 'Claude Code', engine: claude, disabled: false },
+    { value: CLAUDE_CODE_CHOICE, name: agentNames.custom || claude?.name || agentNames.name, engine: claude, disabled: false },
     ...list.filter((e) => !e.builtin).map((e) => ({ value: e.provider, name: e.name, engine: e, disabled: !e.installed })),
   ];
   const current = agent.provider.startsWith('acp:') || agent.provider === 'scripted' ? agent.provider : CLAUDE_CODE_CHOICE;

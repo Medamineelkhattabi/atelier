@@ -2,10 +2,12 @@
 
 import { api, buildUrl } from './client';
 import type {
+  ClaudeSession,
   ClaudeSessionDetail,
   ClaudeSessionGraph,
   ClaudeSessionList,
   ClaudeSessionListParams,
+  ClaudeSessionPatch,
   CreateProjectRequest,
   CreateProjectResponse,
   ExecutionGraph,
@@ -46,6 +48,8 @@ import type {
   RunListResponse,
   SecretListResponse,
   SecretSetResponse,
+  SentMessage,
+  SentMessageList,
   SessionOpened,
   SettingsPatch,
   SettingsResponse,
@@ -116,6 +120,14 @@ export const listClaudeSessions = (params: ClaudeSessionListParams = {}) =>
 export const getClaudeSession = (id: string) => api.get<ClaudeSessionDetail>(`/api/claude-sessions/${enc(id)}`);
 /** The session as a graph, for the detailed map (read-only). */
 export const getClaudeSessionGraph = (id: string) => api.get<ClaudeSessionGraph>(`/api/claude-sessions/${enc(id)}/graph`);
+/** Renames the session's agent ("" puts back the automatic name). */
+export const patchClaudeSession = (id: string, body: ClaudeSessionPatch) => api.patch<ClaudeSession>(`/api/claude-sessions/${enc(id)}`, body);
+/** The messages sent into the session from Atelier, and whether one can be sent now. */
+export const listSessionMessages = (id: string) => api.get<SentMessageList>(`/api/claude-sessions/${enc(id)}/messages`);
+/** Sends a message into the session (202; 409 when it cannot be sent now). */
+export const sendSessionMessage = (id: string, text: string) => api.post<SentMessage>(`/api/claude-sessions/${enc(id)}/messages`, { text });
+/** Opens Anthropic's sign-in window for the owner's own Claude Code (the one his sessions run in). */
+export const openSessionsSignIn = () => api.post<ClaudeSignInResponse>('/api/claude-sessions/sign-in');
 
 // approvals
 export const listApprovals = (status: 'pending' | 'all' | string = 'pending', limit = 100) =>

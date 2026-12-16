@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes, useLocation } from 'react-router-dom';
-import type { ClaudeSessionDetail, ClaudeSessionGraph, ClaudeSessionItem } from '../api/types';
+import type { ClaudeSessionDetail, ClaudeSessionGraph, ClaudeSessionItem, SentMessage, SentMessageList } from '../api/types';
 import { AppRoutes } from '../App';
+import { modeLine, modeWords } from '../features/claude/SessionComposer';
 import { claudeSession, sessionGraph } from '../features/claude/testFixtures';
-import { mockFetch, renderWithProviders } from '../test/utils';
+import { mockFetch, renderWithProviders, type RecordedCall } from '../test/utils';
 import { ClaudeSessionPage, SESSION_VIEW_STORAGE_KEY, groupByRequest, liveNodeOf } from './ClaudeSessionPage';
 
 // The app's routes without the real shell (sign-in, live stream).
@@ -85,7 +86,7 @@ describe('A session of the personal coding agent', () => {
   it('shows the session read-only: title, badges, folder, model and lines changed', async () => {
     setup();
     expect(await screen.findByRole('heading', { level: 1, name: 'Fix the login bug' })).toBeInTheDocument();
-    expect(screen.getByText('Read-only: this session runs in Claude Code, not in Atelier.')).toBeInTheDocument();
+    expect(screen.getByText('Read-only: this session runs in your coding agent, not in Atelier.')).toBeInTheDocument();
     const about = screen.getByRole('region', { name: 'About this session' });
     expect(within(about).getByText('Working')).toBeInTheDocument();
     expect(within(about).getByText('Terminal')).toBeInTheDocument();
@@ -119,7 +120,7 @@ describe('A session of the personal coding agent', () => {
     expect(rows).toHaveLength(4);
     expect(within(rows[0]!).getByText('You')).toBeInTheDocument();
     expect(within(rows[0]!).getByText('Fix the login bug please')).toBeInTheDocument();
-    expect(within(rows[3]!).getByText('Claude')).toBeInTheDocument();
+    expect(within(rows[3]!).getByText('Nova')).toBeInTheDocument();
     expect(within(rows[3]!).getByText('tests pass').tagName).toBe('STRONG');
     expect(within(rows[3]!).queryByText(/\*\*/)).not.toBeInTheDocument();
 
@@ -214,7 +215,8 @@ describe('A session of the personal coding agent: "Now"', () => {
       }),
     );
     const now = await screen.findByRole('region', { name: 'Now' });
-    expect(within(now).getAllByText('Ran pytest -q')).toHaveLength(2); // what it does now, and its last action
+    expect(within(now).getByText('Nova is running: Ran pytest -q')).toBeInTheDocument(); // what its agent does now
+    expect(within(now).getByText('Ran pytest -q')).toBeInTheDocument(); // and its last action
     expect(within(now).getByTitle('Time on this activity')).toHaveTextContent(/^2\d s$/);
     const rows = within(within(now).getByRole('list', { name: 'Last actions' })).getAllByRole('listitem');
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -228,9 +230,14 @@ describe('A session of the personal coding agent: "Now"', () => {
     expect(within(rows[2]!).getByTitle('Failed')).toBeInTheDocument();
   });
 
-  it('says "Thinking…" while Claude thinks', async () => {
+  it('says "<agent> is thinking…" while its agent thinks', async () => {
     setup(detail({ session: claudeSession('s1', 'Fix the login bug', { status: 'working', activity: { state: 'thinking', text: '', since: ago(3) } }) }));
-    expect(within(await screen.findByRole('region', { name: 'Now' })).getByText('Thinking…')).toBeInTheDocument();
+    expect(within(await screen.findByRole('region', { name: 'Now' })).getByText('Nova is thinking…')).toBeInTheDocument();
+  });
+
+  it('says what the agent answered, by its name', async () => {
+    setup(detail({ session: claudeSession('s1', 'Fix the login bug', { status: 'working', agent: 'Orion', activity: { state: 'answered', text: 'All   tests\npass.', since: null } }) }));
+    expect(within(await screen.findByRole('region', { name: 'Now' })).getByText('Orion answered: All tests pass.')).toBeInTheDocument();
   });
 
   it('is hidden while the session is idle', async () => {
@@ -251,7 +258,7 @@ describe('A session of the personal coding agent: detailed map', () => {
     expect(window.localStorage.getItem(SESSION_VIEW_STORAGE_KEY)).toBe('map');
     expect(screen.queryByRole('list', { name: 'Session' })).not.toBeInTheDocument();
 
-    expect(within(map).getByRole('button', { name: 'Session: Fix the login bug. Claude Code. Status: Working' })).toBeInTheDocument();
+    expect(within(map).getByRole('button', { name: 'Session: Fix the login bug. Nova. Status: Working' })).toBeInTheDocument();
     expect(within(map).getByRole('button', { name: 'Request 1: Find why the login fails. Status: Done' })).toBeInTheDocument();
     expect(within(map).getByRole('button', { name: 'Request 2: Fix it and run the tests. Status: Working' })).toBeInTheDocument();
     expect(within(map).getByRole('button', { name: 'Helper (Explore): Find the login tests. Status: Done' })).toBeInTheDocument();
@@ -268,7 +275,7 @@ describe('A session of the personal coding agent: detailed map', () => {
     expect(within(details).getByText('wrong clock').tagName).toBe('STRONG');
     expect(within(details).queryAllByRole('link')).toHaveLength(0);
     expect(within(details).queryByRole('button', { name: /Approve|Decline|Pause|Stop|Continue|What next/ })).not.toBeInTheDocument();
-    expect(calls.filter((c) => !c.path.startsWith('/api/claude-sessions/s1'))).toEqual([]);
+    expect(calls.filter((c) => !c.path.startsWith('/api/claude-sessions/s1') && c.path !== '/api/settings')).toEqual([]);
   });
 
   it('says when the map leaves out the earliest requests', async () => {
@@ -286,5 +293,270 @@ describe('A session of the personal coding agent: detailed map', () => {
     expect(liveNodeOf(graph)).toBe('task:s1:t2');
     graph.nodes = graph.nodes.map((n) => (n.kind === 'task' ? { ...n, status: 'completed' as const } : n));
     expect(liveNodeOf(graph)).toBeNull();
+  });
+});
+
+// ------------------------------------------------------------------ names, renaming, sending a message
+
+const BRAND = 'Ada personal AI agent';
+
+function messageList(extra: Partial<SentMessageList> = {}): SentMessageList {
+  return { items: [], can_send: true, reason: null, mode: 'bypassPermissions', cli_found: true, ...extra };
+}
+
+function sentMessage(extra: Partial<SentMessage> = {}): SentMessage {
+  return {
+    id: 'm1',
+    session_id: 's1',
+    text: 'Add a test',
+    status: 'running',
+    mode: 'bypassPermissions',
+    started_at: new Date().toISOString(),
+    finished_at: null,
+    error: null,
+    code: null,
+    ...extra,
+  };
+}
+
+const idle = () => detail({ session: claudeSession('s1', 'Fix the login bug', { status: 'idle' }) });
+
+/** The page with everything it reads: the settings (the coding agent's name), the session, its map and its messages. */
+function setupPage({ agentName = '', body = detail(), messages = messageList(), routes = {} as Record<string, unknown> } = {}) {
+  const fetch = mockFetch({
+    'GET /api/settings': { values: { 'coding_agent.name': agentName } },
+    'GET /api/claude-sessions/s1': body,
+    'GET /api/claude-sessions/s1/graph': sessionGraph(),
+    'GET /api/claude-sessions/s1/messages': messages,
+    ...routes,
+  });
+  renderWithProviders(
+    <Routes>
+      <Route path="/coding-agent/:sessionId" element={<ClaudeSessionPage />} />
+    </Routes>,
+    { route: '/coding-agent/s1' },
+  );
+  return fetch;
+}
+
+const posts = (calls: RecordedCall[], path = '/api/claude-sessions/s1/messages') => calls.filter((c) => c.method === 'POST' && c.path === path);
+
+describe("A session of the personal coding agent: the agents' names", () => {
+  it("names the section after the coding agent, and the session's replies after the session's own agent", async () => {
+    setupPage({ agentName: BRAND });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Fix the login bug' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: BRAND })).toHaveAttribute('href', '/coding-agent');
+    expect(document.title).toBe(`Fix the login bug · ${BRAND} · Atelier`);
+    expect(screen.getByText(`Read-only: this session runs in ${BRAND}, not in Atelier.`)).toBeInTheDocument();
+    // The session's own agent, next to the title.
+    expect(screen.getByTitle('Agent of this session: Nova')).toHaveTextContent('Nova');
+    // Its replies are signed with its name, not "Claude" nor the coding agent's name.
+    const reply = within(screen.getByRole('list', { name: 'Session' })).getByText('tests pass').closest('li')!;
+    expect(within(reply).getByText('Nova')).toBeInTheDocument();
+    expect(within(reply).queryByText(BRAND)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Message Nova')).toBeInTheDocument();
+    expect(
+      await screen.findByText(`Runs in ${BRAND} in this session's folder, in its own mode: approve everything. Anything it would ask you about is refused.`),
+    ).toBeInTheDocument();
+  });
+
+  it('never says "Claude Code" on a session page when the names are known, in both views', async () => {
+    setupPage();
+    await screen.findByRole('heading', { level: 1, name: 'Fix the login bug' });
+    await screen.findByText(/in its own mode/);
+    expect(screen.getByRole('link', { name: 'Personal coding agent' })).toHaveAttribute('href', '/coding-agent');
+    expect(screen.getByText('Read-only: this session runs in your coding agent, not in Atelier.')).toBeInTheDocument();
+    expect(screen.getByText("Runs in this session's folder, in its own mode: approve everything. Anything it would ask you about is refused.")).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Now' })).getByText('Nova is working…')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('Claude Code');
+    expect(document.title).not.toContain('Claude Code');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Detailed map' }));
+    const map = await screen.findByRole('region', { name: 'Detailed map' });
+    await userEvent.click(within(map).getByRole('button', { name: /^Session:/ }));
+    const details = await screen.findByRole('complementary');
+    expect(within(details).getByText('Read-only: this session runs in your coding agent, not in Atelier.')).toBeInTheDocument();
+    // The message box stays under the map too.
+    expect(screen.getByLabelText('Message Nova')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('Claude Code');
+  });
+});
+
+describe("A session of the personal coding agent: renaming its agent", () => {
+  it('renames it inline: Enter saves, then the session is read again', async () => {
+    let agent = 'Nova';
+    const { calls } = setupPage({
+      routes: {
+        'GET /api/claude-sessions/s1': () => ({ body: detail({ session: claudeSession('s1', 'Fix the login bug', { agent }) }) }),
+        'PATCH /api/claude-sessions/s1': (call: RecordedCall) => {
+          agent = (call.body as { agent: string }).agent;
+          return { body: claudeSession('s1', 'Fix the login bug', { agent }) };
+        },
+      },
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Rename' }));
+    const input = screen.getByRole('textbox', { name: 'Agent name' });
+    expect(input).toHaveValue('Nova');
+    expect(input).toHaveFocus();
+    expect(input).toHaveAttribute('maxLength', '40');
+    const reads = calls.filter((c) => c.method === 'GET' && c.path === '/api/claude-sessions/s1').length;
+
+    await userEvent.clear(input);
+    await userEvent.type(input, '  Atlas {Enter}');
+    await waitFor(() => expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ agent: 'Atlas' }));
+    expect(await screen.findByTitle('Agent of this session: Atlas')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Agent name' })).not.toBeInTheDocument();
+    await waitFor(() => expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/claude-sessions/s1').length).toBeGreaterThan(reads));
+    // Its replies and the message box follow the new name.
+    expect(within(screen.getByRole('list', { name: 'Session' })).getByText('Atlas')).toBeInTheDocument();
+    expect(screen.getByLabelText('Message Atlas')).toBeInTheDocument();
+  });
+
+  it('cancels with Escape or Cancel, and says why a name was refused', async () => {
+    const { calls } = setupPage({
+      routes: { 'PATCH /api/claude-sessions/s1': { status: 400, body: { detail: 'The name must be 1 to 40 characters on one line.' } } },
+    });
+    await userEvent.click(await screen.findByRole('button', { name: 'Rename' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Agent name' }), ' Prime{Escape}');
+    expect(screen.queryByRole('textbox', { name: 'Agent name' })).not.toBeInTheDocument();
+    expect(screen.getByTitle('Agent of this session: Nova')).toBeInTheDocument();
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('The name must be 1 to 40 characters on one line.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('The name must be 1 to 40 characters on one line.')).not.toBeInTheDocument();
+    expect(screen.getByTitle('Agent of this session: Nova')).toBeInTheDocument();
+  });
+});
+
+describe('A session of the personal coding agent: sending a message', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('words the mode plainly', () => {
+    expect(['bypassPermissions', 'auto', 'acceptEdits', 'default', 'plan', 'dontAsk', 'somethingNew', null].map(modeWords)).toEqual([
+      'approve everything',
+      'auto',
+      'accept edits',
+      'ask first',
+      'plan only',
+      "don't ask",
+      'its usual mode',
+      'its usual mode',
+    ]);
+    expect(modeLine('acceptEdits')).toBe("Runs in this session's folder, in its own mode: accept edits. Anything it would ask you about is refused.");
+    expect(modeLine(null, BRAND)).toBe(`Runs in ${BRAND} in this session's folder, in its own mode: its usual mode. Anything it would ask you about is refused.`);
+  });
+
+  it('sends the text, clears the box, shows it running (the steps refresh meanwhile), then done', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    let state = messageList();
+    const { calls } = setupPage({
+      body: idle(),
+      routes: {
+        'GET /api/claude-sessions/s1/messages': () => ({ body: state }),
+        'POST /api/claude-sessions/s1/messages': (call: RecordedCall) => {
+          const message = sentMessage({ text: (call.body as { text: string }).text });
+          state = { ...state, items: [message], can_send: false, reason: 'A message is already running in this session.' };
+          return { status: 202, body: message };
+        },
+      },
+    });
+    const box = await screen.findByLabelText('Message Nova');
+    expect(box).toHaveAttribute('placeholder', 'Send a message to this session…');
+    await screen.findByText(/in its own mode: approve everything/);
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled(); // nothing typed yet
+
+    await user.type(box, '  Add a test for the expired session ');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(posts(calls)[0]?.body).toEqual({ text: 'Add a test for the expired session' }));
+    expect(await screen.findByText('Running in Nova…')).toBeInTheDocument();
+    expect(box).toHaveValue('');
+
+    // While it runs, the idle session is read again like a working one.
+    const reads = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/claude-sessions/s1').length;
+    const before = reads();
+    await act(() => vi.advanceTimersByTimeAsync(3_100));
+    expect(reads()).toBeGreaterThan(before);
+
+    state = { ...state, items: [{ ...state.items[0]!, status: 'done', finished_at: new Date().toISOString() }], can_send: true, reason: null };
+    await act(() => vi.advanceTimersByTimeAsync(2_100));
+    expect(await screen.findByText('Done')).toBeInTheDocument();
+    expect(screen.queryByText('Running in Nova…')).not.toBeInTheDocument();
+  });
+
+  it('disables Send and says why when a message cannot be sent now', async () => {
+    const reason = 'This session is working right now. Send your message when it is idle.';
+    const { calls } = setupPage({ body: idle(), messages: messageList({ can_send: false, reason, mode: 'plan' }) });
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(screen.getByText(/in its own mode: plan only\./)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Message Nova'), 'Hello');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    await userEvent.keyboard('{Control>}{Enter}{/Control}');
+    expect(posts(calls)).toHaveLength(0);
+  });
+
+  it("sends with Ctrl+Enter, and shows the server's reason when it refuses (409)", async () => {
+    const detail409 = 'This session started working. Send your message when it is idle.';
+    const { calls } = setupPage({ body: idle(), routes: { 'POST /api/claude-sessions/s1/messages': { status: 409, body: { detail: detail409 } } } });
+    const box = await screen.findByLabelText('Message Nova');
+    await screen.findByText(/in its own mode/);
+    await userEvent.type(box, 'Run the tests');
+    await userEvent.keyboard('{Control>}{Enter}{/Control}');
+    await waitFor(() => expect(posts(calls)[0]?.body).toEqual({ text: 'Run the tests' }));
+    expect(await screen.findByText(detail409)).toBeInTheDocument();
+    expect(box).toHaveValue('Run the tests');
+  });
+
+  it('shows why a message failed', async () => {
+    const failed = sentMessage({ status: 'failed', code: 'usage_limit', error: 'Your Claude plan’s usage limit was reached.' });
+    setupPage({ body: idle(), routes: { 'POST /api/claude-sessions/s1/messages': { status: 202, body: failed } } });
+    await screen.findByText(/in its own mode/);
+    await userEvent.type(screen.getByLabelText('Message Nova'), 'Go on');
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Your Claude plan’s usage limit was reached.')).toBeInTheDocument();
+  });
+
+  it('asks to sign in once when Claude Code is signed out, and opens the sign-in window', async () => {
+    let posted = false;
+    const failed = sentMessage({ status: 'failed', code: 'not_signed_in', error: 'Not logged in', finished_at: new Date().toISOString() });
+    const { calls } = setupPage({
+      body: idle(),
+      routes: {
+        'GET /api/claude-sessions/s1/messages': () => ({ body: messageList({ items: posted ? [failed] : [] }) }),
+        'POST /api/claude-sessions/s1/messages': () => {
+          posted = true;
+          return { status: 202, body: failed };
+        },
+        'POST /api/claude-sessions/sign-in': { opened: true, reason: '', command: 'claude /login' },
+      },
+    });
+    await screen.findByText(/in its own mode/);
+    await userEvent.type(screen.getByLabelText('Message Nova'), 'Go on');
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Sign in once with your Claude account so messages can run.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('Finish the sign-in in the window that opened, then send again.')).toBeInTheDocument();
+    expect(posts(calls, '/api/claude-sessions/sign-in')).toHaveLength(1);
+  });
+
+  it('gives the command to run when the sign-in window cannot be opened', async () => {
+    const failed = sentMessage({ status: 'failed', code: 'not_signed_in', error: 'Not logged in' });
+    setupPage({
+      body: idle(),
+      routes: {
+        'POST /api/claude-sessions/s1/messages': { status: 202, body: failed },
+        'POST /api/claude-sessions/sign-in': { opened: false, reason: 'No window can be opened on this computer.', command: 'claude /login' },
+      },
+    });
+    await screen.findByText(/in its own mode/);
+    await userEvent.type(screen.getByLabelText('Message Nova'), 'Go on');
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('No window can be opened on this computer.')).toBeInTheDocument();
+    expect(screen.getByText('claude /login')).toBeInTheDocument();
+    expect(screen.queryByText('Finish the sign-in in the window that opened, then send again.')).not.toBeInTheDocument();
   });
 });

@@ -250,7 +250,7 @@ def test_a_sessions_map_chains_each_requests_actions(tmp_path):
     helper = nodes[f"{t2}:a1"]
     assert helper["agent_id"] == "helper:Explore" and helper["title"] == "Helper: Find the login tests"
     assert helper["output_preview"] == "tests/test_login.py" and helper["parent_id"] == t2
-    assert graph["agents"]["helper:Explore"]["name"] == "Helper: Explore"
+    assert graph["agents"]["helper:Explore"]["name"] == "Explore helper"
     assert nodes[f"result:{SID}"]["output_preview"] == "All green." and graph["status"] == "completed"
     assert graph["project_id"] == "shop" and graph["title"] == "Login fix" and graph["truncated"] is False
     edges = {(e["source"], e["target"], e["kind"]) for e in graph["edges"]}

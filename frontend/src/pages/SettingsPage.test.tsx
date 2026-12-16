@@ -129,4 +129,27 @@ describe('Settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({ 'owner.name': 'Ada Lovelace' }));
   });
+
+  it("lets the owner name his coding agent, right under his own name, and saves it like his name", async () => {
+    const { calls } = setup('/settings?section=account');
+    const field = await screen.findByLabelText("Your coding agent's name");
+    expect(field).toHaveAttribute('placeholder', 'Claude Code');
+    expect(field).toHaveAttribute('maxLength', '60');
+    expect(screen.getByText('How Atelier names your coding agent everywhere. Leave empty for “Claude Code”.')).toBeInTheDocument();
+    // Right under "Your name".
+    const inputs = screen.getAllByRole('textbox').map((input) => input.id);
+    expect(inputs.indexOf('coding-agent-name')).toBe(inputs.indexOf('owner-name') + 1);
+    const save = screen.getByRole('button', { name: "Save your coding agent's name" });
+    expect(save).toBeDisabled();
+
+    await userEvent.type(field, '  Ada personal AI agent ');
+    await userEvent.click(save);
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({ 'coding_agent.name': 'Ada personal AI agent' }));
+    expect(await screen.findByLabelText("Your coding agent's name")).toHaveValue('Ada personal AI agent');
+
+    // Empty puts back "Claude Code".
+    await userEvent.clear(screen.getByLabelText("Your coding agent's name"));
+    await userEvent.click(screen.getByRole('button', { name: "Save your coding agent's name" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({ 'coding_agent.name': '' }));
+  });
 });

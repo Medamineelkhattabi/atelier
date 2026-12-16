@@ -1,11 +1,49 @@
-// Small pieces shared by the personal coding agent pages: status and source badges, lines changed, the
-// place a session works in, what a working session is doing now and for how long. These sessions run in
-// Claude Code itself; Atelier only shows them.
+// Small pieces shared by the personal coding agent pages: status and source badges, the session's agent (its
+// own name, e.g. "Nova"), lines changed, the place a session works in, what a working session is doing now and
+// for how long. These sessions run in Claude Code itself; Atelier only shows them (and can send a message).
 
 import type { ClaudeSession, ClaudeSessionActivity } from '../../api/types';
 import { Badge } from '../../components/ui';
+import { cx } from '../../lib/cx';
 import { parseTs } from '../../lib/format';
 import { useNow } from '../../lib/hooks';
+import { avatarBg } from '../workspace/agentAvatar';
+
+/** Said when a session has no agent name (an older platform): never "Claude Code". */
+export const UNNAMED_AGENT = 'Agent';
+
+/** The session's agent: its own name (picked once per session, or chosen by the owner). */
+export function sessionAgent(session: Pick<ClaudeSession, 'agent'>): string {
+  const name = (session.agent ?? '').replace(/\s+/g, ' ').trim();
+  return name || UNNAMED_AGENT;
+}
+
+/** A session's agent: a coloured initial and its name. */
+export function AgentChip({ name, size = 'sm', className }: { name: string; size?: 'sm' | 'md'; className?: string }) {
+  const initial = name.trim().charAt(0).toUpperCase() || '?';
+  return (
+    <span
+      title={`Agent of this session: ${name}`}
+      className={cx(
+        'inline-flex min-w-0 shrink-0 items-center rounded-full bg-zinc-100 font-medium text-zinc-800 dark:bg-zinc-800 dark:text-zinc-100',
+        size === 'md' ? 'gap-1.5 py-0.5 pl-0.5 pr-2.5 text-sm' : 'gap-1 py-px pl-px pr-2 text-xs',
+        className,
+      )}
+    >
+      <span
+        aria-hidden
+        className={cx(
+          'inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white',
+          size === 'md' ? 'h-6 w-6 text-xs' : 'h-4 w-4 text-[0.6rem]',
+          avatarBg(name.toLowerCase()),
+        )}
+      >
+        {initial}
+      </span>
+      <span className="min-w-0 truncate">{name}</span>
+    </span>
+  );
+}
 
 export function SessionStatusBadge({ status }: { status: ClaudeSession['status'] }) {
   return status === 'working' ? (
@@ -65,6 +103,15 @@ export function activityText(activity: ClaudeSessionActivity, { withNow = true }
   if (activity.state === 'answered') return text ? `Answered: ${text}` : 'Answered';
   if (!text) return 'Working…';
   return withNow ? `Now: ${text}` : text;
+}
+
+/** What a working session's agent is doing, for the "Now" panel: "Nova is running: Ran pytest -q", "Nova is
+ * thinking…", "Nova answered: …". */
+export function nowText(agent: string, activity: ClaudeSessionActivity | null): string {
+  const text = activity ? activity.text.replace(/\s+/g, ' ').trim() : '';
+  if (activity?.state === 'thinking') return `${agent} is thinking…`;
+  if (activity?.state === 'answered') return text ? `${agent} answered: ${text}` : `${agent} answered`;
+  return text ? `${agent} is running: ${text}` : `${agent} is working…`;
 }
 
 /** "12 s", "3 min 05 s", "1 h 04 min": time spent on the current activity. */

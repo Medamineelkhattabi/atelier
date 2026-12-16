@@ -14,6 +14,7 @@ export function Page({
   help,
   actions,
   back,
+  aside,
   children,
   wide = false,
   documentTitle,
@@ -25,6 +26,8 @@ export function Page({
   help?: ReactNode;
   actions?: ReactNode;
   back?: { to: string; label: string };
+  /** Shown right after the title, on its line (outside the heading). */
+  aside?: ReactNode;
   children: ReactNode;
   wide?: boolean;
   documentTitle?: string;
@@ -45,9 +48,10 @@ export function Page({
                 {back.label}
               </Link>
             )}
-            <div className="flex items-center gap-1.5">
+            <div className={cx('flex items-center gap-1.5', !!aside && 'flex-wrap gap-x-2.5 gap-y-1')}>
               <h1 className="min-w-0 break-words text-lg font-semibold text-zinc-900 dark:text-zinc-50">{title}</h1>
               {help && how.button}
+              {aside}
             </div>
             {description && <p className="mt-0.5 text-sm text-zinc-500 dark:text-zinc-400">{description}</p>}
             {help && how.panel(help, 'mt-2')}

@@ -34,7 +34,7 @@ import { FinalResult, TaskEnded } from './FinalResult';
 import { OutcomeBadge } from './ResultParts';
 import { cleanSummary, mergeNames, plainError, planTitles } from './steps';
 import { AgentAvatar } from './agentAvatar';
-import { agentName, requestNumber, sessionNodeTitle, sessionRoles, type SessionRole } from './graphText';
+import { agentName, requestNumber, sessionAgentName, sessionNodeTitle, sessionRoles, type SessionRole } from './graphText';
 import type { MapSource } from './OrchestrationCanvas';
 import { Markdown, shortenText } from '../../lib/markdown';
 
@@ -49,6 +49,8 @@ export interface NodeInspectorProps {
   headingId?: string;
   /** 'session': a coding agent session, read-only. */
   source?: MapSource;
+  /** A session only: what it runs in, as the owner calls it (default "your coding agent"). */
+  sessionRunsIn?: string;
 }
 
 export function NodeInspector(props: NodeInspectorProps) {
@@ -619,7 +621,7 @@ function RootResult({ graph, run }: { graph: ExecutionGraph; run?: RunDetailResp
 
 // ------------------------------------------------------------------ a coding agent session (read-only)
 
-function SessionInspector({ graph, nodeId, onSelect, onClose, headingId }: NodeInspectorProps) {
+function SessionInspector({ graph, nodeId, onSelect, onClose, headingId, sessionRunsIn }: NodeInspectorProps) {
   const roles = useMemo(() => sessionRoles(graph), [graph]);
   const node = graph.nodes.find((n) => n.id === nodeId);
   const role = node ? roles.get(node.id) : undefined;
@@ -646,7 +648,7 @@ function SessionInspector({ graph, nodeId, onSelect, onClose, headingId }: NodeI
         ) : node.kind === 'task' ? (
           <SessionTaskDetails graph={graph} node={node} role={role ?? 'action'} roles={roles} onSelect={onSelect} />
         ) : node.kind === 'root' ? (
-          <SessionRootDetails graph={graph} node={node} roles={roles} onSelect={onSelect} />
+          <SessionRootDetails graph={graph} node={node} roles={roles} onSelect={onSelect} runsIn={sessionRunsIn || 'your coding agent'} />
         ) : node.kind === 'result' ? (
           <SessionResultDetails graph={graph} node={node} roles={roles} onSelect={onSelect} />
         ) : (
@@ -724,6 +726,7 @@ function SessionTaskDetails({
     .map((line) => line.trim())
     .filter(Boolean);
   const childHelpers = children.length > 0 && children.every((c) => roles.get(c.id) === 'helper' && c.depends_on.length === 0);
+  const agent = sessionAgentName(graph);
 
   return (
     <>
@@ -735,7 +738,7 @@ function SessionTaskDetails({
           </div>
         </Section>
       ) : (
-        <Section title={role === 'helper' ? 'What the helper did' : 'What Claude did'}>
+        <Section title={role === 'helper' ? 'What the helper did' : agent ? `What ${agent} did` : 'What the agent did'}>
           <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{node.title}</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <TaskStatusBadge status={node.status} />
@@ -762,7 +765,7 @@ function SessionTaskDetails({
         </Section>
       )}
 
-      <Section title={request ? "Claude's answer" : 'Result'}>
+      <Section title={request ? (agent ? `${agent}'s answer` : 'The answer') : 'Result'}>
         {node.output_preview ? (
           role === 'action' ? (
             <CodeBlock maxHeight="max-h-64">{node.output_preview}</CodeBlock>
@@ -820,11 +823,13 @@ function SessionRootDetails({
   node,
   roles,
   onSelect,
+  runsIn,
 }: {
   graph: ExecutionGraph;
   node: RootGraphNode;
   roles: Map<string, SessionRole>;
   onSelect: (id: string) => void;
+  runsIn: string;
 }) {
   const requests = graph.nodes.filter((n): n is TaskGraphNode => n.kind === 'task' && roles.get(n.id) === 'request');
   const truncated = (graph as ExecutionGraph & { truncated?: boolean }).truncated === true;
@@ -836,7 +841,7 @@ function SessionRootDetails({
           <TaskStatusBadge status={node.status} />
           <Badge tone="slate">{agentName(node.agent_id, graph.agents) || node.label}</Badge>
         </div>
-        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Read-only: this session runs in Claude Code, not in Atelier.</p>
+        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Read-only: this session runs in {runsIn}, not in Atelier.</p>
       </Section>
       {node.error && (
         <Alert tone="red" title="What went wrong">
@@ -878,7 +883,9 @@ function SessionResultDetails({
     <>
       <Section title="Status">
         <TaskStatusBadge status={node.status} />
-        {node.status === 'pending' && <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Claude is still working on the last request.</p>}
+        {node.status === 'pending' && (
+          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">{sessionAgentName(graph) || 'The agent'} is still working on the last request.</p>
+        )}
       </Section>
       {sources.length > 0 && (
         <Section title="From">

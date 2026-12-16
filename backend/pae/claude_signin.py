@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 
 from pae.config import Config
 
@@ -50,3 +51,24 @@ def open_sign_in_window(config: Config) -> dict:
         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
     )
     return {"opened": True, "reason": "", "command": COMMAND}
+
+
+def open_owner_sign_in_window(config: Config) -> dict:
+    """The same, for the owner's own Claude Code (its default home, ~/.claude): what Claude Code needs to run a
+    message sent from Atelier into one of the owner's sessions (pae.claude_session_send)."""
+    from pae.claude_session_send import find_owner_cli
+
+    possible, reason = can_open_window(config)
+    if not possible:
+        return {"opened": False, "reason": reason, "command": "claude auth login"}
+    cli = find_owner_cli()
+    if not cli:
+        return {"opened": False, "reason": "Claude Code was not found on this PC.", "command": "claude auth login"}
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    subprocess.Popen(  # noqa: S603 - fixed program and arguments, nothing from the request
+        [cli, "auth", "login", "--claudeai"],
+        env=env,
+        cwd=str(Path.home()),
+        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+    )
+    return {"opened": True, "reason": "", "command": "claude auth login"}

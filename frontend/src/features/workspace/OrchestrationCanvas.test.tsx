@@ -104,7 +104,7 @@ describe('OrchestrationCanvas: a coding agent session (read-only)', () => {
 
   it('names each box for what it is: the session, its requests, actions, helper and latest answer', () => {
     const { container } = renderSession();
-    expect(screen.getByRole('button', { name: 'Session: Fix the login bug. Claude Code. Status: Working' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Session: Fix the login bug. Nova. Status: Working' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Request 1: Find why the login fails. Status: Done' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Helper (Explore): Find the login tests. Status: Done' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Action: Edit app/login.py. Status: Done' })).toBeInTheDocument();

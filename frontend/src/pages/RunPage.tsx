@@ -40,7 +40,8 @@ import { errorMessage } from '../api/client';
 import { cx } from '../lib/cx';
 import { elapsedSeconds, formatCost, formatDateTime, formatDuration, formatTime, formatTokens, shortId } from '../lib/format';
 import { useNow } from '../lib/hooks';
-import { isActive, providerLabel } from '../lib/status';
+import { useProviderLabel } from '../lib/agentName';
+import { isActive } from '../lib/status';
 
 type ViewMode = 'run' | 'tree' | 'raw';
 
@@ -319,6 +320,7 @@ export function RunPage() {
 function RunHeader({ data, connection, live }: { data: RunDetailResponse; connection: ConnectionState; live: boolean }) {
   const { run, tree_totals: totals, tree } = data;
   const names = useProjectNames();
+  const providerLabel = useProviderLabel();
   const now = useNow(1000, isActive(run.status));
   const elapsed = elapsedSeconds(run, now);
   const treeWide = tree.length > 1;

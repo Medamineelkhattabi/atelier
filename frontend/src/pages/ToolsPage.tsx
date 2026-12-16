@@ -50,6 +50,7 @@ import {
   type RuleChoice,
   type ToolGroup,
 } from '../features/tools/toolGroups';
+import { useAgentNames } from '../lib/agentName';
 import { parseJson, stringify } from '../lib/json';
 import { memberName } from '../lib/plain';
 import { cx } from '../lib/cx';
@@ -432,6 +433,7 @@ const INSTALL_COMMAND = /^(npm|pnpm|yarn|npx|pip|pipx|uv|brew|winget|scoop|choco
 
 function AiAgents() {
   const engines = useEngines();
+  const agent = useAgentNames();
   const list = orderedEngines(engines.data?.items);
   return (
     <section aria-labelledby="ai-agents" className="space-y-3">
@@ -441,7 +443,7 @@ function AiAgents() {
           AI agents
         </h2>
         <p className="text-sm text-zinc-500 dark:text-zinc-400">
-          Your team can run on Claude Code or on any of these agents. Each one uses its own sign-in; the platform never asks for an API key.
+          Your team can run on {agent.name} or on any of these agents. Each one uses its own sign-in; the platform never asks for an API key.
         </p>
       </div>
       <Card>
@@ -456,7 +458,7 @@ function AiAgents() {
             {list.map((engine) => (
               <li key={engine.id} className="space-y-1 px-4 py-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-zinc-900 dark:text-zinc-100">{engine.name}</span>
+                  <span className="font-medium text-zinc-900 dark:text-zinc-100">{engine.builtin && agent.custom ? agent.custom : engine.name}</span>
                   {engine.installed ? (
                     <Badge tone="green" dot>
                       Installed

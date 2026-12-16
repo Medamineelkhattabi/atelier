@@ -23,6 +23,7 @@ export function claudeSession(id: string, title: string, extra: Partial<ClaudeSe
     lines_removed: null,
     group: extra.project_name || folderName(folder) || 'Other folders',
     activity: null,
+    agent: 'Nova',
     ...extra,
   };
 }
@@ -77,7 +78,7 @@ const edge = (source: string, target: string, kind: GraphEdge['kind'], active = 
 });
 
 /**
- * Session s1, still working. Request 1 (done) started an Explore helper; request 2 (working) has a chain of three
+ * Session s1 (its agent: Nova), still working. Request 1 (done) started an Explore helper; request 2 (working) has a chain of three
  * actions: Read 3 files → Edit app/login.py → Ran pytest -q (running now). The latest answer is not ready yet.
  */
 export function sessionGraph(): ClaudeSessionGraph {
@@ -90,7 +91,7 @@ export function sessionGraph(): ClaudeSessionGraph {
       run_id: 's1',
       agent_id: 'coding-agent',
       team_id: null,
-      label: 'Claude Code',
+      label: 'Nova',
       status: 'running',
       started_at: '2026-12-16T09:00:00+00:00',
       finished_at: null,
@@ -139,8 +140,8 @@ export function sessionGraph(): ClaudeSessionGraph {
     title: 'Fix the login bug',
     last_event_id: 42,
     agents: {
-      'coding-agent': { name: 'Claude Code', responsibility: 'Your coding agent' },
-      'helper:Explore': { name: 'Helper: Explore', responsibility: '' },
+      'coding-agent': { name: 'Nova', responsibility: 'Your coding agent' },
+      'helper:Explore': { name: 'Explore helper', responsibility: '' },
     },
     nodes,
     edges,

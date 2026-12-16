@@ -40,7 +40,8 @@ import { orderedEngines, useEngines } from '../features/team/EngineParts';
 import { WorksWithLinks } from '../features/team/TeamParts';
 import { formatCost, formatDateTime, formatDuration, formatPercent, formatTokens, truncate } from '../lib/format';
 import { parseJson, stringify } from '../lib/json';
-import { SCRIPTED_LABEL, providerLabel, riskDescription } from '../lib/status';
+import { useProviderLabel } from '../lib/agentName';
+import { SCRIPTED_LABEL, riskDescription } from '../lib/status';
 
 type Tab = 'overview' | 'tools' | 'instructions' | 'configuration' | 'history' | 'export' | 'definition';
 
@@ -169,6 +170,7 @@ export function AgentDetailPage() {
 
 function Overview({ agent }: { agent: Agent }) {
   const agents = useQuery({ queryKey: qk.agents, queryFn: listAgents, staleTime: 60_000 });
+  const providerLabel = useProviderLabel();
   const team = agents.data?.items ?? [];
   const s = agent.stats;
   return (
@@ -372,6 +374,7 @@ const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 function OverridesEditor({ agent, onSaved }: { agent: Agent; onSaved: (data: AgentDetailResponse) => void }) {
   const tools = useQuery({ queryKey: qk.tools, queryFn: listTools, staleTime: 60_000 });
   const engines = useEngines();
+  const providerLabel = useProviderLabel();
   const toolDefaults = new Map((tools.data?.items ?? []).map((t) => [t.name, t]));
   const toolNames = useMemo(
     () => [...agent.tools, ...agent.claude_code_tools.map((name) => `claude_code.${name}`)],

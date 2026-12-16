@@ -1,4 +1,5 @@
-// Settings › Account: your name for the team, automatic approvals, the password of this platform, sign out.
+// Settings › Account: your name for the team, your coding agent's name, automatic approvals, the password of this
+// platform, sign out.
 
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -18,19 +19,32 @@ import {
   Toggle,
 } from "../../components/ui";
 import { useToast } from "../../components/toast";
+import { AGENT_NAME_MAX, DEFAULT_AGENT_NAME } from "../../lib/agentName";
 import { useSettings } from "./SettingsForm";
 
-/** Your name for the team, and whether actions wait for your approval or run at once. */
+/** Your name for the team, your coding agent's name, and whether actions wait for your approval or run at once. */
 export function YouAndApprovals() {
   const settings = useSettings();
   const client = useQueryClient();
   const { notify } = useToast();
   const [name, setName] = useState<string | null>(null);
+  const [agentName, setAgentName] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: (patch: SettingsPatch) => patchSettings(patch),
     onSuccess: (response, patch) => {
       client.setQueryData(qk.settings, response);
-      if ("permissions.mode" in patch) {
+      if ("coding_agent.name" in patch) {
+        // The engines list and the sessions name the coding agent too.
+        void client.invalidateQueries({ queryKey: qk.engines });
+        void client.invalidateQueries({ queryKey: qk.claudeSessions });
+        const chosen = patch["coding_agent.name"];
+        notify(
+          chosen
+            ? `Your coding agent is now called ${chosen}`
+            : `Your coding agent is called ${DEFAULT_AGENT_NAME} again`,
+        );
+        setAgentName(null);
+      } else if ("permissions.mode" in patch) {
         const next = patch["permissions.mode"];
         notify(
           next === "all"
@@ -48,6 +62,7 @@ export function YouAndApprovals() {
   if (!settings.data) return null;
   const values = settings.data.values;
   const shown = name ?? values["owner.name"] ?? "";
+  const shownAgent = agentName ?? values["coding_agent.name"] ?? "";
   const mode = values["permissions.mode"] ?? "ask";
   return (
     <Card>
@@ -76,6 +91,37 @@ export function YouAndApprovals() {
             type="submit"
             size="sm"
             disabled={name === null || save.isPending}
+          >
+            Save
+          </Button>
+        </form>
+        <form
+          className="flex items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            save.mutate({
+              "coding_agent.name": shownAgent.replace(/\s+/g, " ").trim(),
+            });
+          }}
+        >
+          <Field
+            label="Your coding agent's name"
+            htmlFor="coding-agent-name"
+            hint={`How Atelier names your coding agent everywhere. Leave empty for “${DEFAULT_AGENT_NAME}”.`}
+          >
+            <Input
+              id="coding-agent-name"
+              value={shownAgent}
+              maxLength={AGENT_NAME_MAX}
+              placeholder={DEFAULT_AGENT_NAME}
+              onChange={(e) => setAgentName(e.target.value)}
+            />
+          </Field>
+          <Button
+            type="submit"
+            size="sm"
+            aria-label="Save your coding agent's name"
+            disabled={agentName === null || save.isPending}
           >
             Save
           </Button>

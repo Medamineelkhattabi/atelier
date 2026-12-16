@@ -124,11 +124,11 @@ describe('NodeInspector: a coding agent session (read-only)', () => {
 
   const ACTIONS = /Approve|Decline|Pause|Resume|Stop|Continue|What next|Technical details/;
 
-  it("shows a request's text, Claude's answer, its helpers, tools, duration and tokens, and offers no action", async () => {
+  it("shows a request's text, its agent's answer, its helpers, tools, duration and tokens, and offers no action", async () => {
     const { calls, onSelect } = renderSession('task:s1:t1');
     expect(screen.getByRole('heading', { level: 2, name: 'Request 1' })).toBeInTheDocument();
     expect(screen.getByText('Find why the login fails for users with an expired session')).toBeInTheDocument();
-    expect(screen.getByText("Claude's answer")).toBeInTheDocument();
+    expect(screen.getByText("Nova's answer")).toBeInTheDocument();
     expect(screen.getByText('wrong clock').tagName).toBe('STRONG');
     const tools = screen.getByRole('list', { name: 'Tools used' });
     expect(within(tools).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Read×4', 'Grep×2', 'Task×1']);
@@ -147,9 +147,10 @@ describe('NodeInspector: a coding agent session (read-only)', () => {
     expect(onSelect).toHaveBeenCalledWith('task:s1:t1:h1');
   });
 
-  it('shows an action: what Claude did, its details, the request it belongs to and the action before it', () => {
+  it('shows an action: what its agent did, its details, the request it belongs to and the action before it', () => {
     const { calls } = renderSession('task:s1:t2:a3');
     expect(screen.getByRole('heading', { level: 2, name: 'Action' })).toBeInTheDocument();
+    expect(screen.getByText('What Nova did')).toBeInTheDocument();
     expect(screen.getByText('Ran pytest -q')).toBeInTheDocument();
     expect(within(screen.getByRole('list', { name: 'Details' })).getByText('pytest -q')).toBeInTheDocument();
     expect(screen.getByText('Not finished yet.')).toBeInTheDocument();
@@ -162,6 +163,10 @@ describe('NodeInspector: a coding agent session (read-only)', () => {
   it('shows the session and its requests, and the latest answer box', () => {
     renderSession('run:s1');
     expect(screen.getByRole('heading', { level: 2, name: 'Session' })).toBeInTheDocument();
+    // The session's agent by its own name; where it runs, never "Claude Code".
+    expect(screen.getByText('Nova')).toBeInTheDocument();
+    expect(screen.getByText('Read-only: this session runs in your coding agent, not in Atelier.')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('Claude Code');
     expect(within(screen.getByRole('list', { name: 'Requests' })).getAllByRole('button').map((b) => b.textContent)).toEqual([
       'Request 1: Find why the login fails',
       'Request 2: Fix it and run the tests',
@@ -170,9 +175,10 @@ describe('NodeInspector: a coding agent session (read-only)', () => {
     expect(screen.queryByRole('button', { name: ACTIONS })).not.toBeInTheDocument();
   });
 
-  it('shows the latest answer box while Claude still works', () => {
+  it('shows the latest answer box while the agent still works', () => {
     renderSession('result:s1');
     expect(screen.getByRole('heading', { level: 2, name: 'Latest answer' })).toBeInTheDocument();
+    expect(screen.getByText('Nova is still working on the last request.')).toBeInTheDocument();
     expect(screen.getByText('No answer yet.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Request 2: Fix it and run the tests' })).toBeInTheDocument();
   });

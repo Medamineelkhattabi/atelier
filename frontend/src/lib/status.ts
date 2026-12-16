@@ -242,9 +242,11 @@ export function sourceStyle(source: string): SourceStyle {
 
 export const SCRIPTED_LABEL = 'Scripted (test, no model)';
 
+/** What the interface calls the built-in coding agent while the owner has not named it (Settings › Account). */
+export const DEFAULT_AGENT_NAME = 'Claude Code';
+
 const PROVIDER_LABEL: Record<string, string> = {
   default: 'Platform default',
-  'claude-code': 'Claude Code (subscription)',
   scripted: SCRIPTED_LABEL,
 };
 
@@ -265,9 +267,11 @@ export function engineName(id: string): string {
   return ENGINE_NAME[id] ?? (id.replace(/[-_]+/g, ' ').trim().replace(/^\w/, (c) => c.toUpperCase()) || id);
 }
 
-export function providerLabel(name: string | null | undefined): string {
+/** A provider's display name. `agentName`: the name the owner gave the built-in coding agent (see useAgentNames). */
+export function providerLabel(name: string | null | undefined, agentName: string = DEFAULT_AGENT_NAME): string {
   if (!name) return '—';
   if (name.startsWith('acp:')) return engineName(name.slice(4));
+  if (name === 'claude-code') return `${agentName.trim() || DEFAULT_AGENT_NAME} (subscription)`;
   return PROVIDER_LABEL[name] ?? name;
 }
 

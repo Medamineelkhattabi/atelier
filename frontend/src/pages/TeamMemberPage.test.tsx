@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router-dom';
@@ -139,6 +139,21 @@ describe('Team member profile', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Runs on' }), 'default');
     expect(await screen.findByText('Claude Code now runs Software Engineer')).toBeInTheDocument();
     expect(calls.filter((c) => c.method === 'PATCH').at(-1)?.body).toEqual({ overrides: { provider: 'default' } });
+  });
+
+  it('names the built-in agent as the owner named his coding agent', async () => {
+    const settings = { 'GET /api/settings': { values: { 'coding_agent.name': 'Ada personal AI agent' } } };
+    const { user } = setup(ENGINEER, settings);
+    const select = await screen.findByRole('combobox', { name: 'Runs on' });
+    await vi.waitFor(() => expect((within(select).getAllByRole('option')[0] as HTMLOptionElement).textContent).toBe('Ada personal AI agent'));
+    await user.click(screen.getByRole('button', { name: 'Technical details' }));
+    const runsOn = screen.getAllByText('Runs on').find((el) => el.tagName === 'DT')!;
+    expect(runsOn.nextSibling).toHaveTextContent('Ada personal AI agent (subscription)');
+  });
+
+  it('keeps the Coordinator on the built-in agent, by its name', async () => {
+    setup(COORDINATOR, { 'GET /api/settings': { values: { 'coding_agent.name': 'Ada personal AI agent' } } });
+    expect(await screen.findByText('The Coordinator plans with tools only Ada personal AI agent can use today.')).toBeInTheDocument();
   });
 
   it('keeps the Coordinator on Claude Code and says why', async () => {

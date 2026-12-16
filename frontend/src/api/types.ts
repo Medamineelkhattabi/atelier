@@ -619,6 +619,8 @@ export interface SettingsValues {
   'permissions.mode': 'ask' | 'auto' | 'all';
   /** The owner's name, used by the team (the Claude account may show another name). */
   'owner.name': string;
+  /** The name the owner gives his coding agent, shown everywhere Atelier names it ("" = not set: "Claude Code"). */
+  'coding_agent.name': string;
   'watch.interval_s': number;
   'watch.diagnose': boolean;
   'watch.max_diagnoses_per_day': number;
@@ -985,6 +987,8 @@ export interface ClaudeSession {
   group: string;
   /** What the session is doing now (only meaningful while status is "working"). */
   activity: ClaudeSessionActivity | null;
+  /** This session's agent: a friendly name picked once per session (e.g. "Nova") or the one the owner chose. */
+  agent: string;
 }
 
 /** The current activity of a working session. */
@@ -1004,6 +1008,8 @@ export interface ClaudeSessionList {
   working: number;
   /** false when Claude Code's sessions folder does not exist on this PC. */
   available: boolean;
+  /** The coding agent's name the owner chose (setting `coding_agent.name`); "" when not set. */
+  agent_name?: string;
 }
 
 export interface ClaudeSessionListParams {
@@ -1045,6 +1051,38 @@ export interface ClaudeSessionDetail {
 export interface ClaudeSessionGraph extends ExecutionGraph {
   /** true when earlier requests of a very long session are not in it. */
   truncated: boolean;
+}
+
+/** PATCH /api/claude-sessions/{id}: rename the session's agent (1–40 characters, one line; "" puts back the automatic name). */
+export interface ClaudeSessionPatch {
+  agent: string;
+}
+
+/** Why a message sent into a session failed, when the platform knows. */
+export type SentMessageCode = 'not_signed_in' | 'usage_limit' | 'policy_violation' | 'failed';
+
+/** A message the owner sent into a session from Atelier (it runs in Claude Code, in the session's folder and mode). */
+export interface SentMessage {
+  id: string;
+  session_id: string;
+  text: string;
+  status: 'running' | 'done' | 'failed';
+  mode: string;
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+  code: SentMessageCode | null;
+}
+
+/** GET /api/claude-sessions/{id}/messages */
+export interface SentMessageList {
+  items: SentMessage[];
+  /** false when a message cannot be sent now (`reason` says why). */
+  can_send: boolean;
+  reason: string | null;
+  /** The session's permission mode: "bypassPermissions" | "auto" | "acceptEdits" | "default" | "plan" | "dontAsk", or null. */
+  mode: string | null;
+  cli_found: boolean;
 }
 
 // ------------------------------------------------------------------ evals

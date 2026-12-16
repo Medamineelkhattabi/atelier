@@ -193,12 +193,12 @@ class ClaudeSessions:
             items, truncated = items[-MAX_ITEMS:], True
         return {"session": summary, "items": items, "truncated": truncated, "files_changed": files}
 
-    def graph(self, session_id: str, project_id: str | None = None) -> dict | None:
+    def graph(self, session_id: str, project_id: str | None = None, agent_name: str = "Claude Code") -> dict | None:
         found = self._newest(session_id)
         if found is None:
             return None
         summary, entries, truncated = found
-        return session_graph(summary, entries, self.redact, truncated, project_id)
+        return session_graph(summary, entries, self.redact, truncated, project_id, agent_name)
 
 
 def _scan(head: list[dict], tail: list[dict]) -> dict:
@@ -532,7 +532,14 @@ def _action_groups(actions: list[dict]) -> list[list[dict]]:
     return groups
 
 
-def session_graph(summary: Summary, entries: list[dict], redact, truncated: bool, project_id: str | None) -> dict:
+def session_graph(
+    summary: Summary,
+    entries: list[dict],
+    redact,
+    truncated: bool,
+    project_id: str | None,
+    agent_name: str = "Claude Code",
+) -> dict:
     """The session as an execution graph (the same shape as an Atelier task's map): one step per typed request,
     chained in order. Each of the newest requests leads to the chain of its actions (Claude's own work, or a helper it
     started), the one happening now marked running; older requests keep their helpers as branches. The session's
@@ -546,7 +553,7 @@ def session_graph(summary: Summary, entries: list[dict], redact, truncated: bool
     root_id, result_id = f"run:{sid}", f"result:{sid}"
     nodes: list[dict] = []
     edges: list[dict] = []
-    agents = {AGENT_ID: {"name": "Claude Code", "responsibility": "Your coding agent"}}
+    agents = {AGENT_ID: {"name": agent_name, "responsibility": "Your coding agent"}}
 
     def edge(source: str, target: str, kind: str) -> None:
         edges.append({"id": f"{kind}:{source}->{target}", "source": source, "target": target, "kind": kind,
@@ -599,7 +606,7 @@ def session_graph(summary: Summary, entries: list[dict], redact, truncated: bool
             first, last = group[0], group[-1]
             if first["helper"]:
                 agent = f"helper:{first['helper']}"
-                agents.setdefault(agent, {"name": f"Helper: {first['helper']}", "responsibility": ""})
+                agents.setdefault(agent, {"name": f"{first['helper']} helper", "responsibility": ""})
                 title = f"Helper: {first['title']}"
                 details = first["prompt"]
             else:
@@ -626,7 +633,7 @@ def session_graph(summary: Summary, entries: list[dict], redact, truncated: bool
     def helper_branches(request_id: str, turn: dict, live: bool) -> None:
         for number, action in enumerate((a for a in turn["actions"] if a["helper"]), start=1):
             agent = f"helper:{action['helper']}"
-            agents.setdefault(agent, {"name": f"Helper: {action['helper']}", "responsibility": ""})
+            agents.setdefault(agent, {"name": f"{action['helper']} helper", "responsibility": ""})
             status = _action_status([action], live)
             node = task_node(
                 f"{request_id}:h{number}", f"{request_id}h{number}", request_id, agent, action["title"] or "Helper",
@@ -684,7 +691,7 @@ def session_graph(summary: Summary, entries: list[dict], redact, truncated: bool
             "run_id": sid,
             "agent_id": AGENT_ID,
             "team_id": None,
-            "label": "Claude Code",
+            "label": agent_name,
             "status": "running" if working else "completed",
             "started_at": summary.started_at,
             "finished_at": None if working else summary.updated_at,
@@ -716,3 +723,31 @@ def session_graph(summary: Summary, entries: list[dict], redact, truncated: bool
         "edges": edges,
         "truncated": truncated,
     }
+
+
+# ------------------------------------------------------------------ each session's agent has a name of its own
+
+AGENT_NAMES = (
+    "Nova", "Orion", "Lyra", "Atlas", "Vega", "Iris", "Juno", "Echo", "Sage", "Kai", "Milo", "Zara", "Leo", "Nora",
+    "Theo", "Ivy", "Felix", "Luna", "Hugo", "Mira", "Oscar", "Rio", "Sol", "Tess", "Uma", "Vera", "Wren", "Ezra",
+    "Cleo", "Arlo", "Elio", "Faye", "Gaia", "Hana", "Ines", "Jade", "Kira", "Lior", "Maya", "Nico", "Opal", "Pia",
+    "Quinn", "Rhea", "Sami", "Tara", "Yara", "Zeno",
+)  # fmt: skip
+NAME_LIMIT = 40
+
+
+def agent_name(session_id: str, chosen: dict | None = None) -> str:
+    """The name of a session's agent: the one the owner chose, else one picked once from the session's id."""
+    name = str((chosen or {}).get(session_id) or "").strip()
+    if name:
+        return name
+    import hashlib
+
+    digest = int(hashlib.sha256(session_id.encode("utf-8")).hexdigest(), 16)
+    return AGENT_NAMES[digest % len(AGENT_NAMES)]
+
+
+def name_problem(name: str) -> str | None:
+    if len(name) > NAME_LIMIT or "\n" in name or "\r" in name:
+        return f"a name is one line of at most {NAME_LIMIT} characters"
+    return None

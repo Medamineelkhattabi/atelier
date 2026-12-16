@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { useLocation } from 'react-router-dom';
 import type { ClaudeSession, ClaudeSessionList } from '../api/types';
 import { AppRoutes } from '../App';
-import { NAV } from '../components/Layout';
+import { NAV, Sidebar } from '../components/Layout';
+import { AuthProvider } from '../auth/AuthProvider';
 import { LiveTimer, activityText, formatElapsed } from '../features/claude/sessionParts';
 import { claudeSession, sessionList } from '../features/claude/testFixtures';
 import { ProjectProvider } from '../features/projects/ProjectContext';
@@ -28,9 +29,12 @@ function Where() {
 
 const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
 
-function setup(items: ClaudeSession[], { route = '/coding-agent', extra = {} as Partial<ClaudeSessionList> } = {}) {
+const BRAND = 'Ada personal AI agent';
+
+function setup(items: ClaudeSession[], { route = '/coding-agent', extra = {} as Partial<ClaudeSessionList>, agentName = '' } = {}) {
   const fetch = mockFetch({
     'GET /api/projects': { items: [project('alpha', 'Alpha')] },
+    'GET /api/settings': { values: { 'coding_agent.name': agentName } },
     'GET /api/claude-sessions': (call: RecordedCall) => {
       const offset = Number(call.query.offset ?? 0);
       const limit = Number(call.query.limit ?? 50);
@@ -89,7 +93,7 @@ describe('Personal coding agent: sessions', () => {
       claudeSession('s2', 'Write the README', { folder: 'C:\\code\\notes' }),
     ]);
     expect(await screen.findByRole('heading', { level: 1, name: 'Personal coding agent' })).toBeInTheDocument();
-    expect(screen.getByText('Every session of your coding agent, Claude Code, as it happens. Read-only.')).toBeInTheDocument();
+    expect(screen.getByText('Every session of your coding agent, as it happens. Read-only.')).toBeInTheDocument();
 
     const link = await screen.findByRole('link', { name: 'Fix the login bug' });
     expect(link).toHaveAttribute('href', '/coding-agent/s1');
@@ -139,7 +143,7 @@ describe('Personal coding agent: sessions', () => {
 
   it("says when Claude Code's sessions folder is missing", async () => {
     setup([], { extra: { available: false } });
-    expect(await screen.findByText("Claude Code's sessions folder was not found on this PC.")).toBeInTheDocument();
+    expect(await screen.findByText("Your coding agent's sessions folder was not found on this PC.")).toBeInTheDocument();
     expect(screen.queryByText('No session yet.')).not.toBeInTheDocument();
   });
 
@@ -161,15 +165,15 @@ describe('Personal coding agent: sessions', () => {
     const live = await screen.findByRole('region', { name: 'Live now' });
     const rows = within(live).getAllByRole('listitem');
     expect(rows.map((row) => within(row).getByRole('link').textContent)).toEqual(['Fix the login bug', 'Add a CSV export', 'Explain the cache']);
-    expect(within(rows[0]!).getByText('Now: Edit app/login.py')).toBeInTheDocument();
+    expect(within(rows[0]!).getByText('Nova · Now: Edit app/login.py')).toBeInTheDocument();
     expect(within(rows[0]!).getByTitle('Time on this activity')).toHaveTextContent(/^2 min 0[5-9] s$/);
-    expect(within(rows[1]!).getByText('Thinking…')).toBeInTheDocument();
+    expect(within(rows[1]!).getByText('Nova · Thinking…')).toBeInTheDocument();
     expect(within(rows[1]!).getByTitle('Time on this activity')).toHaveTextContent(/^\d+ s$/);
-    expect(within(rows[2]!).getByText('Answered: It keeps the last 50 results')).toBeInTheDocument();
+    expect(within(rows[2]!).getByText('Nova · Answered: It keeps the last 50 results')).toBeInTheDocument();
     expect(within(rows[2]!).queryByTitle('Time on this activity')).not.toBeInTheDocument();
     // Idle sessions are not live.
     const notes = screen.getByRole('region', { name: 'notes' });
-    expect(within(notes).queryByText(/^Now:/)).not.toBeInTheDocument();
+    expect(within(notes).queryByText(/Now:/)).not.toBeInTheDocument();
   });
 
   it('groups the other sessions by project or folder, newest first, without repeating the live ones', async () => {
@@ -191,6 +195,59 @@ describe('Personal coding agent: sessions', () => {
     expect(within(screen.getByRole('region', { name: 'notes' })).getByTitle('2 sessions')).toHaveTextContent('2');
     expect(screen.getAllByRole('link', { name: 'Fix the login bug' })).toHaveLength(1);
     expect(titles('Live now')).toEqual(['Fix the login bug']);
+  });
+});
+
+describe("Personal coding agent: the agent's names", () => {
+  function renderNav(agentName: string) {
+    mockFetch({
+      'GET /api/auth/state': { has_owner: true, authenticated: true, username: 'owner', csrf_token: 'c' },
+      'GET /api/settings': { values: { 'coding_agent.name': agentName } },
+    });
+    renderWithProviders(
+      <AuthProvider>
+        <Sidebar pending={0} working={0} stream="open" />
+      </AuthProvider>,
+    );
+  }
+
+  it('names the navigation item after the coding agent once the owner named it', async () => {
+    renderNav(BRAND);
+    const link = await screen.findByRole('link', { name: BRAND });
+    expect(link).toHaveAttribute('href', '/coding-agent');
+    expect(link).toHaveAttribute('title', `Every session of ${BRAND}, as it happens`);
+    expect(screen.queryByRole('link', { name: 'Personal coding agent' })).not.toBeInTheDocument();
+  });
+
+  it('keeps "Personal coding agent" in the navigation while it is not named', async () => {
+    renderNav('');
+    const link = await screen.findByRole('link', { name: 'Personal coding agent' });
+    expect(link).toHaveAttribute('href', '/coding-agent');
+    expect(link).toHaveAttribute('title', "Your coding agent's sessions (Claude Code), as they happen");
+  });
+
+  it('titles the list page with the name, and says whose sessions they are', async () => {
+    setup([claudeSession('s1', 'Fix the login bug')], { agentName: BRAND });
+    expect(await screen.findByRole('heading', { level: 1, name: BRAND })).toBeInTheDocument();
+    expect(screen.getByText(`Every session of ${BRAND}, as it happens. Read-only.`)).toBeInTheDocument();
+    expect(document.title).toBe(`${BRAND} · Atelier`);
+  });
+
+  it("shows each session's own agent as a chip before its title, and with what it is doing", async () => {
+    setup([
+      claudeSession('s1', 'Fix the login bug', { status: 'working', agent: 'Orion', activity: { state: 'tool', text: 'Ran pytest -q', since: ago(5) } }),
+      claudeSession('s2', 'Write the README', { folder: 'C:\\code\\notes', agent: 'Lyra' }),
+    ]);
+    const live = await screen.findByRole('region', { name: 'Live now' });
+    const orion = within(live).getByTitle('Agent of this session: Orion');
+    expect(orion).toHaveTextContent('OOrion');
+    // Before the title, outside the link (the link stays the session's title).
+    expect(orion.compareDocumentPosition(within(live).getByRole('link', { name: 'Fix the login bug' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(live).getByText('Orion · Now: Ran pytest -q')).toBeInTheDocument();
+    const notes = screen.getByRole('region', { name: 'notes' });
+    expect(within(notes).getByTitle('Agent of this session: Lyra')).toHaveTextContent('Lyra');
+    // No session's agent is called "Claude Code".
+    for (const row of screen.getAllByRole('listitem')) expect(row).not.toHaveTextContent('Claude Code');
   });
 });
 

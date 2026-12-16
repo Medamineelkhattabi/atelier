@@ -26,11 +26,12 @@ import { useAuth } from '../auth/AuthProvider';
 import { useGlobalStream, type GlobalStreamState } from '../features/live/useGlobalStream';
 import { ProjectProvider, ProjectSwitcher } from '../features/projects/ProjectContext';
 import { cx } from '../lib/cx';
+import { useAgentNames } from '../lib/agentName';
 import { isDark, useTheme } from '../lib/theme';
 import { ToastProvider } from './toast';
 import { IconButton } from './ui';
 
-interface NavItem {
+export interface NavItem {
   to: string;
   label: string;
   icon: ComponentType<{ className?: string }>;
@@ -111,8 +112,15 @@ function LiveIndicator({ state }: { state: GlobalStreamState }) {
   );
 }
 
-function Sidebar({ pending, working, stream, onNavigate }: { pending: number; working: number; stream: GlobalStreamState; onNavigate?: () => void }) {
+/** The coding agent's place is named after the agent once the owner names it (Settings › Account). */
+export function navLabel(item: NavItem, agent: { custom: string; section: string }): { label: string; hint: string } {
+  if (item.badge !== 'claude') return { label: item.label, hint: item.hint };
+  return { label: agent.section, hint: agent.custom ? `Every session of ${agent.custom}, as it happens` : item.hint };
+}
+
+export function Sidebar({ pending, working, stream, onNavigate }: { pending: number; working: number; stream: GlobalStreamState; onNavigate?: () => void }) {
   const { username, signOut } = useAuth();
+  const agent = useAgentNames();
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 items-center gap-2 px-4">
@@ -126,43 +134,46 @@ function Sidebar({ pending, working, stream, onNavigate }: { pending: number; wo
           <div key={group.section} className="mb-4">
             <p className="px-2 pb-1 text-[0.7rem] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">{group.section}</p>
             <ul className="space-y-0.5">
-              {group.items.map((item) => (
-                <li key={item.to}>
-                  <NavLink
-                    to={item.to}
-                    end={item.end}
-                    onClick={onNavigate}
-                    title={item.hint}
-                    className={({ isActive }) =>
-                      cx(
-                        'flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500',
-                        isActive
-                          ? 'bg-accent-50 text-accent-800 dark:bg-accent-950/60 dark:text-accent-200'
-                          : 'text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-50',
-                      )
-                    }
-                  >
-                    <item.icon className="h-4 w-4 shrink-0" aria-hidden />
-                    <span className="flex-1">{item.label}</span>
-                    {item.badge === 'approvals' && pending > 0 && (
-                      <span
-                        className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.7rem] font-semibold leading-none tabular-nums text-white"
-                        aria-label={`${pending} waiting for your approval`}
-                      >
-                        {pending}
-                      </span>
-                    )}
-                    {item.badge === 'claude' && working > 0 && (
-                      <span
-                        className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[0.7rem] font-semibold leading-none tabular-nums text-white"
-                        aria-label={working === 1 ? '1 session working' : `${working} sessions working`}
-                      >
-                        {working}
-                      </span>
-                    )}
-                  </NavLink>
-                </li>
-              ))}
+              {group.items.map((item) => {
+                const { label, hint } = navLabel(item, agent);
+                return (
+                  <li key={item.to}>
+                    <NavLink
+                      to={item.to}
+                      end={item.end}
+                      onClick={onNavigate}
+                      title={hint}
+                      className={({ isActive }) =>
+                        cx(
+                          'flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500',
+                          isActive
+                            ? 'bg-accent-50 text-accent-800 dark:bg-accent-950/60 dark:text-accent-200'
+                            : 'text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-50',
+                        )
+                      }
+                    >
+                      <item.icon className="h-4 w-4 shrink-0" aria-hidden />
+                      <span className="flex-1">{label}</span>
+                      {item.badge === 'approvals' && pending > 0 && (
+                        <span
+                          className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[0.7rem] font-semibold leading-none tabular-nums text-white"
+                          aria-label={`${pending} waiting for your approval`}
+                        >
+                          {pending}
+                        </span>
+                      )}
+                      {item.badge === 'claude' && working > 0 && (
+                        <span
+                          className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[0.7rem] font-semibold leading-none tabular-nums text-white"
+                          aria-label={working === 1 ? '1 session working' : `${working} sessions working`}
+                        >
+                          {working}
+                        </span>
+                      )}
+                    </NavLink>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ))}

@@ -13,13 +13,13 @@ const TOOLS = [
   toolInfo('mcp__github__create_issue', { source: 'mcp:github', category: 'mcp:github' }),
 ];
 
-function setup() {
+function setup({ agentName = '' } = {}) {
   let tools = TOOLS;
   const fetch = mockFetch({
     'GET /api/tools': () => ({ body: { items: tools } }),
     'GET /api/agents': { items: TEAM, load_errors: {} },
     'GET /api/engines': { items: ENGINES },
-    'GET /api/settings': { values: { 'permissions.tools': {}, 'mcp.servers': [] } },
+    'GET /api/settings': { values: { 'permissions.tools': {}, 'mcp.servers': [], 'coding_agent.name': agentName } },
     'GET /api/mcp': {
       items: [
         { name: 'github', status: 'connected', error: null, tools: ['mcp__github__create_issue'], config: { name: 'github', command: 'npx', permission: 'ask' } },
@@ -96,6 +96,14 @@ describe('Tools & Connections', () => {
     expect(within(rows[2]!).getByText('Not installed')).toBeInTheDocument();
     expect(within(rows[2]!).getByText('npm install -g @zed-industries/codex-acp').tagName).toBe('CODE');
     expect(within(rows[2]!).queryByText(/Sign in once/)).not.toBeInTheDocument();
+  });
+
+  it('names the built-in agent as the owner named his coding agent', async () => {
+    setup({ agentName: 'Ada personal AI agent' });
+    expect(await screen.findByText(/^Your team can run on Ada personal AI agent or on any of these agents\./)).toBeInTheDocument();
+    const rows = within(await screen.findByRole('list', { name: 'AI agents' })).getAllByRole('listitem');
+    expect(rows.map((row) => row.querySelector('span')?.textContent)).toEqual(['Ada personal AI agent', 'Gemini CLI', 'Codex']);
+    expect(within(rows[0]!).getByText('Runs on your Claude plan.')).toBeInTheDocument();
   });
 
   it('explains connections and keeps the technical table under Advanced', async () => {
