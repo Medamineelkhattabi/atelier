@@ -2,6 +2,9 @@
 
 import { api, buildUrl } from './client';
 import type {
+  ClaudeSessionDetail,
+  ClaudeSessionList,
+  ClaudeSessionListParams,
   CreateProjectRequest,
   CreateProjectResponse,
   ExecutionGraph,
@@ -100,6 +103,16 @@ export const listExecutions = (params: ExecutionListParams = {}) =>
     status: params.status,
     limit: params.limit,
   });
+
+// Claude Code sessions started outside Atelier (read-only: Atelier only shows them)
+export const listClaudeSessions = (params: ClaudeSessionListParams = {}) =>
+  api.get<ClaudeSessionList>('/api/claude-sessions', {
+    project_id: params.project_id,
+    q: params.q,
+    limit: params.limit,
+    offset: params.offset,
+  });
+export const getClaudeSession = (id: string) => api.get<ClaudeSessionDetail>(`/api/claude-sessions/${enc(id)}`);
 
 // approvals
 export const listApprovals = (status: 'pending' | 'all' | string = 'pending', limit = 100) =>

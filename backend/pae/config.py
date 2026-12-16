@@ -49,6 +49,7 @@ class Config:
     claude_code_path: str | None
     log_level: str
     claude_config_dir: Path | None = None  # Claude Code home for platform sessions
+    claude_sessions_dir: Path | None = None  # the owner's own Claude Code sessions (None: ~/.claude/projects)
     extra: dict = field(default_factory=dict)
 
     @property
@@ -80,4 +81,5 @@ def load_config() -> Config:
         claude_code_path=os.environ.get("PAE_CLAUDE_CODE_PATH") or None,
         log_level=os.environ.get("PAE_LOG_LEVEL", "INFO"),
         claude_config_dir=_path("PAE_CLAUDE_CONFIG_DIR", data_dir / "claude-home"),
+        claude_sessions_dir=_path("PAE_CLAUDE_SESSIONS_DIR", Path.home() / ".claude" / "projects"),
     )

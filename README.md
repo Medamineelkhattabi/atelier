@@ -96,6 +96,14 @@ In a code project, your request goes straight to the Software Engineer, which wo
 Claude Code session. It follows your style, runs your tests and keeps its session for follow-ups. The Coordinator is
 one click away when you want the whole team.
 
+### Your Claude Code sessions, in the same place
+
+Every session you start in Claude Code, in the desktop app or a terminal, appears on Atelier's **Claude Code**
+page as it happens. Each one is filed under the project that owns its folder, and its page shows your prompts,
+Claude's replies, every action and the files it changed. These sessions are read-only in Atelier: they keep
+running in Claude Code. To hand a task to Atelier's team from Claude Code, use the built-in connection: just
+ask "give this to Atelier".
+
 ### And everything else a serious tool needs
 
 - **Projects:** each project keeps its own folder, notes, secrets and history, kept apart from the others. You can mark folders as private.

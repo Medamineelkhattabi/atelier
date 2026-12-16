@@ -1,8 +1,14 @@
 // TanStack Query keys, in one place so invalidation stays consistent.
 
-import type { ExecutionListParams, RunListParams } from './types';
+import type { ClaudeSessionListParams, ExecutionListParams, RunListParams } from './types';
 
 export const qk = {
+  // Claude Code sessions (read-only)
+  claudeSessions: ['claude-sessions'] as const,
+  claudeSessionList: (params: ClaudeSessionListParams) => ['claude-sessions', 'list', params] as const,
+  /** The page list (loaded in pages with offset); a separate key from the plain list. */
+  claudeSessionPages: (params: ClaudeSessionListParams) => ['claude-sessions', 'pages', params] as const,
+  claudeSession: (id: string) => ['claude-sessions', 'detail', id] as const,
   // agent workspace
   workspace: ['workspace'] as const,
   executions: ['workspace', 'executions'] as const,

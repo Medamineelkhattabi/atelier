@@ -6,6 +6,8 @@ import { Layout } from './components/Layout';
 import { AgentCreatePage } from './pages/AgentCreatePage';
 import { AgentDetailPage } from './pages/AgentDetailPage';
 import { ApprovalsPage } from './pages/ApprovalsPage';
+import { ClaudeCodePage } from './pages/ClaudeCodePage';
+import { ClaudeSessionPage } from './pages/ClaudeSessionPage';
 import { HomePage } from './pages/HomePage';
 import { MyWorkPage } from './pages/MyWorkPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -54,6 +56,9 @@ export function AppRoutes() {
         <Route path="workspace" element={<WorkspacePage />} />
         <Route path="workspace/:runId" element={<WorkspacePage />} />
         <Route path="work" element={<MyWorkPage />} />
+        {/* Claude Code sessions started outside Atelier (the Claude app, a terminal): shown read-only. */}
+        <Route path="claude-code" element={<ClaudeCodePage />} />
+        <Route path="claude-code/:sessionId" element={<ClaudeSessionPage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
         {/* My AI Team: profiles first; configuration is a secondary screen. */}
         <Route path="team" element={<TeamPage />} />

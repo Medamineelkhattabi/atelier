@@ -15,11 +15,12 @@ import {
   Plug,
   Settings,
   ShieldQuestion,
+  SquareTerminal,
   Users,
   Workflow,
   X,
 } from 'lucide-react';
-import { listApprovals } from '../api/endpoints';
+import { listApprovals, listClaudeSessions } from '../api/endpoints';
 import { qk } from '../api/keys';
 import { useAuth } from '../auth/AuthProvider';
 import { useGlobalStream, type GlobalStreamState } from '../features/live/useGlobalStream';
@@ -34,7 +35,7 @@ interface NavItem {
   label: string;
   icon: ComponentType<{ className?: string }>;
   end?: boolean;
-  badge?: 'approvals';
+  badge?: 'approvals' | 'claude';
   hint: string;
 }
 
@@ -50,6 +51,7 @@ export const NAV: { section: string; items: NavItem[] }[] = [
       { to: '/', label: 'Home', icon: Home, end: true, hint: 'Ask for something, and see what needs you' },
       { to: '/workspace', label: 'Live Workspace', icon: Workflow, hint: 'Watch your AI team work on a task, step by step' },
       { to: '/work', label: 'My Work', icon: ClipboardList, hint: 'Everything you asked for, with its results' },
+      { to: '/claude-code', label: 'Claude Code', icon: SquareTerminal, badge: 'claude', hint: 'Your Claude Code sessions, as they happen' },
       { to: '/approvals', label: 'Approvals', icon: ShieldQuestion, badge: 'approvals', hint: 'Actions waiting for your decision' },
     ],
   },
@@ -78,6 +80,17 @@ function usePendingApprovals(): number {
   return query.data?.items.length ?? 0;
 }
 
+/** Claude Code sessions with activity in the last 2 minutes (a light list call: only the count is used). */
+function useWorkingClaudeSessions(): number {
+  const params = { limit: 1 };
+  const query = useQuery({
+    queryKey: qk.claudeSessionList(params),
+    queryFn: () => listClaudeSessions(params),
+    refetchInterval: 10_000,
+  });
+  return query.data?.working ?? 0;
+}
+
 function LiveIndicator({ state }: { state: GlobalStreamState }) {
   const label = { open: 'Live updates on', connecting: 'Connecting…', reconnecting: 'Reconnecting…', closed: 'Live updates off', unsupported: 'Live updates unavailable' }[state];
   // When all is well, a green dot says it (the words are for screen readers and the tooltip).
@@ -92,7 +105,7 @@ function LiveIndicator({ state }: { state: GlobalStreamState }) {
   );
 }
 
-function Sidebar({ pending, stream, onNavigate }: { pending: number; stream: GlobalStreamState; onNavigate?: () => void }) {
+function Sidebar({ pending, working, stream, onNavigate }: { pending: number; working: number; stream: GlobalStreamState; onNavigate?: () => void }) {
   const { username, signOut } = useAuth();
   return (
     <div className="flex h-full flex-col">
@@ -131,6 +144,14 @@ function Sidebar({ pending, stream, onNavigate }: { pending: number; stream: Glo
                         aria-label={`${pending} waiting for your approval`}
                       >
                         {pending}
+                      </span>
+                    )}
+                    {item.badge === 'claude' && working > 0 && (
+                      <span
+                        className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[0.7rem] font-semibold leading-none tabular-nums text-white"
+                        aria-label={working === 1 ? '1 Claude Code session working' : `${working} Claude Code sessions working`}
+                      >
+                        {working}
                       </span>
                     )}
                   </NavLink>
@@ -184,6 +205,7 @@ export function Layout() {
 
 function Shell() {
   const pending = usePendingApprovals();
+  const working = useWorkingClaudeSessions();
   const stream = useGlobalStream();
   const [open, setOpen] = useState(false);
   const location = useLocation();
@@ -200,7 +222,7 @@ function Shell() {
       </a>
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900 lg:block">
-        <Sidebar pending={pending} stream={stream} />
+        <Sidebar pending={pending} working={working} stream={stream} />
       </aside>
 
       {/* Top bar: navigation button (small screens), project switcher, approvals shortcut */}
@@ -228,7 +250,7 @@ function Shell() {
                 <X className="h-4 w-4" />
               </IconButton>
             </div>
-            <Sidebar pending={pending} stream={stream} onNavigate={() => setOpen(false)} />
+            <Sidebar pending={pending} working={working} stream={stream} onNavigate={() => setOpen(false)} />
           </div>
         </div>
       )}

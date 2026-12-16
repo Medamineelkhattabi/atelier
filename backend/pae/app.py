@@ -10,7 +10,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from pae.api import admin_routes, agent_routes, auth_routes, eval_routes, run_routes, workspace_routes
+from pae.api import (
+    admin_routes,
+    agent_routes,
+    auth_routes,
+    claude_session_routes,
+    eval_routes,
+    run_routes,
+    workspace_routes,
+)
 from pae.config import Config, load_config
 from pae.platform import Platform
 
@@ -59,7 +67,15 @@ def create_app(config: Config | None = None, platform: Platform | None = None) -
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
-    for module in (auth_routes, run_routes, agent_routes, admin_routes, eval_routes, workspace_routes):
+    for module in (
+        auth_routes,
+        run_routes,
+        agent_routes,
+        admin_routes,
+        eval_routes,
+        workspace_routes,
+        claude_session_routes,
+    ):
         app.include_router(module.router)
 
     dist = config.frontend_dist

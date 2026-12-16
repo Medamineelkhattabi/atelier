@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pae import __version__
 from pae.agents import AgentRegistry
+from pae.claude_sessions import ClaudeSessions
 from pae.config import Config
 from pae.db import Approval, Database, Run, RunEvent, User, utcnow
 from pae.instance_lock import InstanceLock
@@ -65,6 +66,8 @@ class Platform:
         self.projects = ProjectService(self.db, self.manager.workspace_roots, protected_dirs=[config.data_dir])
         self.manager.projects = self.projects
         self.mcp = MCPHub(self.settings, self.tools, self.secrets, self.redactor)
+        # The owner's own Claude Code sessions, read-only (pae.claude_sessions).
+        self.claude_sessions = ClaudeSessions(config.claude_sessions_dir, redact=self.redactor.text)
         self.login_limiter = RateLimiter(max_events=5, window_s=300)
         self.api_limiter = RateLimiter(max_events=1200, window_s=60)
         self.setup_token: str | None = None

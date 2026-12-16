@@ -958,6 +958,72 @@ export interface ExecutionListParams {
   limit?: number;
 }
 
+// ------------------------------------------------------------------ Claude Code sessions (read-only)
+
+/** A session the owner started in Claude Code itself (the Claude app or `claude` in a terminal). */
+export interface ClaudeSession {
+  id: string;
+  /** The title the Claude app shows, else the first prompt shortened. */
+  title: string;
+  /** The folder the session works in. */
+  folder: string | null;
+  /** The Atelier project that owns that folder, if any. */
+  project_id: string | null;
+  project_name: string | null;
+  started_at: string | null;
+  /** Last activity. */
+  updated_at: string;
+  /** working = activity in the last 2 minutes. */
+  status: 'working' | 'idle';
+  source: 'desktop' | 'terminal' | 'other';
+  first_prompt: string | null;
+  last_prompt: string | null;
+  model: string | null;
+  lines_added: number | null;
+  lines_removed: number | null;
+}
+
+export interface ClaudeSessionList {
+  items: ClaudeSession[];
+  /** Matching sessions. */
+  total: number;
+  /** Sessions with status "working" (filters ignored). */
+  working: number;
+  /** false when Claude Code's sessions folder does not exist on this PC. */
+  available: boolean;
+}
+
+export interface ClaudeSessionListParams {
+  project_id?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export type ClaudeSessionItem =
+  | { kind: 'prompt'; text: string; at: string | null }
+  | { kind: 'reply'; text: string; at: string | null }
+  | {
+      kind: 'tool';
+      id: string;
+      name: string;
+      summary: string;
+      input: Record<string, unknown>;
+      output: string | null;
+      is_error: boolean;
+      at: string | null;
+    };
+
+export interface ClaudeSessionDetail {
+  session: ClaudeSession;
+  /** Oldest first, at most the newest ~400. */
+  items: ClaudeSessionItem[];
+  /** true when earlier items of a very long session are left out. */
+  truncated: boolean;
+  /** Files the session edited or created (paths as Claude Code gave them). */
+  files_changed: string[];
+}
+
 // ------------------------------------------------------------------ evals
 
 export interface EvalCaseInfo {
