@@ -8,6 +8,8 @@ definitions in `agents/`, eval suites in `evals/`, project templates in `templat
 - Backend tests: `cd backend && .venv/Scripts/python -m pytest` (test doubles only, no model cost)
 - Lint/format: `cd backend && .venv/Scripts/python -m ruff check pae tests && .venv/Scripts/python -m ruff format pae tests`
 - Frontend: `cd frontend && npm test && npm run build`
+- Browser tests use Atelier's own Chromium, kept apart from other tools: install it once with
+  `cd backend && PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers .venv/Scripts/python -m playwright install chromium`
 - Run: `cd backend && .venv/Scripts/pae serve` (http://127.0.0.1:8600)
 - Deterministic evals: `cd backend && .venv/Scripts/pae eval runtime-contracts`
 

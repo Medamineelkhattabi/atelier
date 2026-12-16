@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from pathlib import Path
 
@@ -10,6 +11,10 @@ from pae.config import REPO_ROOT, Config
 from pae.platform import Platform
 
 TEST_SETUP_TOKEN = "test-setup-token"
+
+# The browser tests use Atelier's own copy of Playwright's Chromium (backend/.playwright-browsers): other tools on the
+# same PC share Playwright's default folder and may replace or remove what they find there.
+os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path(__file__).resolve().parents[1] / ".playwright-browsers"))
 
 OUTPUT_SCHEMA = {
     "type": "object",

@@ -11,7 +11,7 @@
   <img alt="Licence: proprietary" src="https://img.shields.io/badge/licence-proprietary-4338ca">
   <img alt="No API keys" src="https://img.shields.io/badge/API%20keys-none%20needed-059669">
   <img alt="Agents: Claude Code and any ACP agent" src="https://img.shields.io/badge/agents-Claude%20Code%20%2B%20any%20ACP%20agent-6366f1">
-  <img alt="Tests: 601 passing" src="https://img.shields.io/badge/tests-601%20passing-16a34a">
+  <img alt="Tests: 695 passing" src="https://img.shields.io/badge/tests-695%20passing-16a34a">
   <img alt="Runs on Windows and Docker" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Docker-52525b">
 </p>
 
@@ -200,7 +200,7 @@ Docker, starting at logon, backups and the security scanners.
 - **Secrets stay secret.** Secrets are stored encrypted and write-only, and redacted from every event, log and output.
 - **Closed doors.** Paths outside the project, private folders and secret files are refused, whichever agent asks.
 - **Audited.** Approvals, settings, secrets, runs and projects go into an audit log.
-- **Tested.** The suites cover the permission gate, approvals, prompt-injection cases, project isolation, recovery and full browser journeys: 387 backend tests and 214 interface tests.
+- **Tested.** The suites cover the permission gate, approvals, prompt-injection cases, project isolation, recovery and full browser journeys: 409 backend tests and 286 interface tests.
 
 ## Honest status
 

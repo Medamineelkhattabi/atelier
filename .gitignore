@@ -31,6 +31,9 @@ data/
 frontend/dist/
 *.tsbuildinfo
 
+# Atelier's own copy of Playwright's browser (browser tests)
+backend/.playwright-browsers/
+
 # Build metadata
 *.egg-info/
 
