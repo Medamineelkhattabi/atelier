@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -110,6 +112,10 @@ class ClaudeSessions:
         self.folder = folder or default_folder()
         self.redact = redact
         self._cache: dict[str, tuple[tuple[int, int], Summary]] = {}
+        self._tails: dict[str, _Tail] = {}
+        self._results: dict[tuple, dict] = {}
+        self._locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
 
     @property
     def available(self) -> bool:
@@ -172,33 +178,64 @@ class ClaudeSessions:
             return None
         return next(iter(self.folder.glob(f"*/{session_id}.jsonl")), None)
 
-    def _newest(self, session_id: str) -> tuple[Summary, list[dict], bool] | None:
-        """The session's summary and its newest entries (all of them, up to PAGE_TAIL_BYTES)."""
+    def _newest(self, session_id: str) -> tuple[Summary, list[dict], bool, int] | None:
+        """The session's summary and its newest entries (up to PAGE_TAIL_BYTES), and how far the file was read.
+
+        Session files only grow: after the first read, only the bytes Claude Code appended since are read and parsed,
+        so following a live session costs a few lines per change, not the whole newest part again."""
         path = self.find(session_id)
         summary = self.summary(path) if path else None
         if summary is None:
             return None
-        size = path.stat().st_size
-        truncated = size > PAGE_TAIL_BYTES
-        entries = _lines(_read(path, size - PAGE_TAIL_BYTES if truncated else 0, PAGE_TAIL_BYTES), truncated)
-        return summary, entries, truncated
+        with self._guard:
+            lock = self._locks.setdefault(str(path), threading.Lock())
+        with lock:
+            size = path.stat().st_size
+            tail = self._tails.get(str(path))
+            if tail is None or size < tail.end:  # first look, or the file was rewritten
+                start = max(0, size - PAGE_TAIL_BYTES)
+                tail = _Tail(end=start, truncated=start > 0, skip_partial=start > 0)
+                if len(self._tails) >= 8:  # the few sessions being looked at
+                    self._tails.pop(next(iter(self._tails)))
+                self._tails[str(path)] = tail
+            if size > tail.end:
+                tail.consume(_read(path, tail.end, size - tail.end))
+            return summary, [entry for entry, _ in tail.entries], tail.truncated, tail.end
+
+    def _cached(self, key: tuple, build) -> dict:
+        """One build per change of the file, shared by every page and refresh that asks for it."""
+        result = self._results.get(key)
+        if result is None:
+            result = build()
+            if len(self._results) >= 32:
+                self._results.pop(next(iter(self._results)))
+            self._results[key] = result
+        return result
 
     def detail(self, session_id: str) -> dict | None:
         found = self._newest(session_id)
         if found is None:
             return None
-        summary, entries, truncated = found
-        items, files = timeline(entries, self.redact)
-        if len(items) > MAX_ITEMS:
-            items, truncated = items[-MAX_ITEMS:], True
-        return {"session": summary, "items": items, "truncated": truncated, "files_changed": files}
+        summary, entries, truncated, end = found
+
+        def build() -> dict:
+            items, files = timeline(entries, self.redact)
+            cut = truncated
+            if len(items) > MAX_ITEMS:
+                items, cut = items[-MAX_ITEMS:], True
+            return {"items": items, "truncated": cut, "files_changed": files}
+
+        return {"session": summary, **self._cached(("detail", session_id, end), build)}
 
     def graph(self, session_id: str, project_id: str | None = None, agent_name: str = "Claude Code") -> dict | None:
         found = self._newest(session_id)
         if found is None:
             return None
-        summary, entries, truncated = found
-        return session_graph(summary, entries, self.redact, truncated, project_id, agent_name)
+        summary, entries, truncated, end = found
+        key = ("graph", session_id, end, summary.status, project_id, agent_name)
+        return self._cached(
+            key, lambda: session_graph(summary, entries, self.redact, truncated, project_id, agent_name)
+        )
 
 
 def _scan(head: list[dict], tail: list[dict]) -> dict:
@@ -789,3 +826,37 @@ def _categories(actions: list[dict]) -> dict[str, int]:
         kind = "helper" if action["helper"] else category(action["name"])
         counts[kind] = counts.get(kind, 0) + 1
     return counts
+
+
+@dataclass
+class _Tail:
+    """The newest part of a session file, parsed, and where reading stopped (the end of the last whole line)."""
+
+    end: int
+    truncated: bool
+    skip_partial: bool  # the first read starts mid-file: its first, cut line is dropped
+    entries: deque = field(default_factory=deque)  # (entry, size in bytes)
+    size: int = 0
+
+    def consume(self, data: bytes) -> None:
+        last = data.rfind(b"\n")
+        if last < 0:
+            return  # no whole line yet: Claude Code is still writing it
+        chunk, self.end = data[: last + 1], self.end + last + 1
+        lines = chunk.split(b"\n")
+        if self.skip_partial:
+            lines, self.skip_partial = lines[1:], False
+        for raw in lines:
+            if not raw.strip():
+                continue
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                self.entries.append((entry, len(raw) + 1))
+                self.size += len(raw) + 1
+        while self.size > PAGE_TAIL_BYTES and self.entries:
+            _, gone = self.entries.popleft()
+            self.size -= gone
+            self.truncated = True

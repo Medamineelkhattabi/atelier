@@ -11,6 +11,7 @@ from pathlib import Path
 from pae import __version__
 from pae.agents import AgentRegistry
 from pae.claude_session_send import SessionMessages
+from pae.claude_session_stream import SessionStream
 from pae.claude_sessions import ClaudeSessions
 from pae.config import Config
 from pae.db import Approval, Database, Run, RunEvent, User, utcnow
@@ -68,9 +69,11 @@ class Platform:
         self.manager.projects = self.projects
         self.mcp = MCPHub(self.settings, self.tools, self.secrets, self.redactor)
         # The owner's own Claude Code sessions, read-only (pae.claude_sessions).
-        self.claude_sessions = ClaudeSessions(config.claude_sessions_dir, redact=self.redactor.text)
+        self.claude_sessions = ClaudeSessions(config.claude_sessions_dir, redact=self.redactor.text_cached)
         # Messages the owner sends from Atelier into those sessions (pae.claude_session_send).
         self.session_messages = SessionMessages(self.claude_sessions, redact=self.redactor.text)
+        # Real-time: a note to open pages the moment a session file changes (pae.claude_session_stream).
+        self.session_stream = SessionStream(self.claude_sessions)
         self.login_limiter = RateLimiter(max_events=5, window_s=300)
         self.api_limiter = RateLimiter(max_events=1200, window_s=60)
         self.setup_token: str | None = None
@@ -132,6 +135,7 @@ class Platform:
             if task:
                 task.cancel()
         await self.manager.shutdown()
+        await self.session_stream.stop()
         await self.mcp.stop()
         self.instance_lock.release()
         self.db.dispose()

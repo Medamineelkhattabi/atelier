@@ -5,6 +5,7 @@
 // bar (?q=…), the project comes from the top bar.
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { liveInterval, useSessionStreamConnected } from '../features/claude/sessionStream';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
 import { Search, SquareTerminal } from 'lucide-react';
@@ -46,6 +47,7 @@ export function ClaudeCodePage() {
   }, [q]);
 
   const filter: ClaudeSessionListParams = { project_id: projectId ?? undefined, q: q || undefined };
+  const streamLive = useSessionStreamConnected();
   const sessions = useInfiniteQuery({
     queryKey: qk.claudeSessionPages(filter),
     queryFn: ({ pageParam }) => listClaudeSessions({ ...filter, limit: PAGE_SIZE, offset: pageParam }),
@@ -54,7 +56,7 @@ export function ClaudeCodePage() {
       const loaded = pages.reduce((count, page) => count + page.items.length, 0);
       return last.items.length > 0 && loaded < last.total ? loaded : undefined;
     },
-    refetchInterval: 5_000,
+    refetchInterval: liveInterval(5_000, streamLive),
     placeholderData: keepPreviousData,
   });
 

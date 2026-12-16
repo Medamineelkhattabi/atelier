@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import PureWindowsPath
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from pae.api.agent_routes import _audit
@@ -67,6 +70,31 @@ def list_sessions(
         "available": sessions.available,
         "agent_name": (plat.settings.get("coding_agent.name") or "").strip(),
     }
+
+
+@router.get("/claude-sessions/stream")
+async def stream_sessions(request: Request, identity: dict = Auth) -> StreamingResponse:
+    """Real-time: one event the moment a session file changes ({"session_id", "size", "new"}), for open pages to
+    refresh at once instead of waiting for their next check."""
+    stream = platform(request).session_stream
+
+    async def events():
+        queue = stream.subscribe()
+        try:
+            yield "retry: 1000\n\n"
+            while not await request.is_disconnected():
+                try:
+                    note = await asyncio.wait_for(queue.get(), timeout=15)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield f"event: session\ndata: {json.dumps(note)}\n\n"
+        finally:
+            stream.unsubscribe(queue)
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
 
 
 @router.get("/claude-sessions/{session_id}/graph")

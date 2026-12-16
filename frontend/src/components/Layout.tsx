@@ -2,6 +2,7 @@
 // and the routed page. Also provides the selected project and toasts to every page.
 
 import { useEffect, useState, type ComponentType } from 'react';
+import { liveInterval, useSessionStream, useSessionStreamConnected } from '../features/claude/sessionStream';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -89,11 +90,14 @@ function usePendingApprovals(): number {
 
 /** Coding agent (Claude Code) sessions with activity in the last 2 minutes (a light list call: only the count is used). */
 function useWorkingClaudeSessions(): number {
+  // The real-time link to Claude Code is opened here, once for the whole interface (features/claude/sessionStream).
+  useSessionStream();
+  const live = useSessionStreamConnected();
   const params = { limit: 1 };
   const query = useQuery({
     queryKey: qk.claudeSessionList(params),
     queryFn: () => listClaudeSessions(params),
-    refetchInterval: 10_000,
+    refetchInterval: liveInterval(10_000, live),
   });
   return query.data?.working ?? 0;
 }

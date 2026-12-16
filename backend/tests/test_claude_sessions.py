@@ -350,3 +350,14 @@ def test_the_map_knows_each_actions_kind_and_each_requests_files(tmp_path):
         "app/login.py"
     ]
     assert cs.category("mcp__github__create_issue") == "tool" and cs.category("Mystery") == "other"
+
+
+def test_redaction_is_remembered_but_never_misses_a_new_secret():
+    from pae.security import REDACTED, Redactor
+
+    redactor = Redactor()
+    assert redactor.text_cached("the key is supersecret-123") == "the key is supersecret-123"
+    redactor.add("supersecret-123")  # a secret learned later: the remembered text must not leak it
+    assert redactor.text_cached("the key is supersecret-123") == f"the key is {REDACTED}"
+    redactor.remove("supersecret-123")
+    assert redactor.text_cached("the key is supersecret-123") == "the key is supersecret-123"

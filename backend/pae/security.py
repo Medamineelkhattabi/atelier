@@ -139,18 +139,44 @@ SENSITIVE_KEYS = re.compile(
 class Redactor:
     """Removes known secret values and common credential shapes from any payload."""
 
+    MEMO_CHARS = 20_000_000  # text kept by `text_cached`, at most (it starts again empty past that)
+
     def __init__(self) -> None:
         self._values: set[str] = set()
         self._lock = threading.Lock()
+        self._memo: dict[str, str] = {}
+        self._memo_chars = 0
 
     def add(self, value: str | None) -> None:
         if value and len(value) >= 6:
             with self._lock:
                 self._values.add(value)
+                self._memo.clear()  # a text checked before may hold this new secret
+                self._memo_chars = 0
 
     def remove(self, value: str | None) -> None:
         with self._lock:
             self._values.discard(value or "")
+            self._memo.clear()
+            self._memo_chars = 0
+
+    def text_cached(self, value: str) -> str:
+        """`text`, remembered for text already checked (a live session's page shows the same text on every refresh).
+        Forgotten whenever the known secrets change, so a new secret is never missed."""
+        if not value:
+            return value
+        with self._lock:
+            hit = self._memo.get(value)
+        if hit is not None:
+            return hit
+        out = self.text(value)
+        with self._lock:
+            if self._memo_chars + len(value) > self.MEMO_CHARS:
+                self._memo.clear()
+                self._memo_chars = 0
+            self._memo[value] = out
+            self._memo_chars += len(value)
+        return out
 
     def text(self, value: str) -> str:
         if not value:

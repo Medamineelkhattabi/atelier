@@ -2,6 +2,10 @@
 
 ## 2026-12-16
 
+- **Real time.** What your coding agent does shows in Atelier about an eighth of a second later (it was 2 to 5 seconds):
+  Atelier watches the session files and pushes each change to the open pages.
+- **A detailed map made for sessions.** Rich cards for each request and action, coloured by kind of work, with
+  files, commands, durations and tokens, a live glow, a legend and a mini-map.
 - **Talk to a session from Atelier.** A session's page has a message box: the message runs in that same Claude Code
   session, with your own Claude Code, in the session's folder and mode, and the reply shows live. Anything Claude
   Code would ask you about is refused, and a session working in Claude Code can't receive one.

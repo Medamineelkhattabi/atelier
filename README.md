@@ -99,7 +99,7 @@ one click away when you want the whole team.
 ### Your personal coding agent, in the same place
 
 Every session you start in Claude Code, in the desktop app or a terminal, appears on Atelier's **Personal coding
-agent** page as it happens: the live ones first, with what Claude is doing right now and for how long, then
+agent** page as it happens, about an eighth of a second after it happens: the live ones first, with what Claude is doing right now and for how long, then
 one section per project. Its page has the same two
 views as an Atelier task: **Steps** (each request with Claude's replies, every action and the files it changed) and
 the **Detailed map** (one step per request, each leading to the connected chain of its actions, the one running

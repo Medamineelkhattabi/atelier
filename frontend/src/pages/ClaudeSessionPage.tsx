@@ -7,6 +7,7 @@
 // every 3 s, map every 2 s) without moving what is on screen.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { liveInterval, useSessionStreamConnected } from '../features/claude/sessionStream';
 import { useParams } from 'react-router-dom';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Check, CircleX, LoaderCircle, SquareTerminal } from 'lucide-react';
@@ -55,6 +56,7 @@ export function ClaudeSessionPage() {
 
 function SessionScreen({ sessionId }: { sessionId: string }) {
   const names = useAgentNames();
+  const streamLive = useSessionStreamConnected();
   const back = { to: '/coding-agent', label: names.section };
   // A message sent from here that still runs counts as working: the steps and the map follow it live.
   const messages = useSessionMessages(sessionId);
@@ -63,7 +65,7 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
     queryKey: qk.claudeSession(sessionId),
     queryFn: () => getClaudeSession(sessionId),
     enabled: !!sessionId,
-    refetchInterval: (q) => (q.state.data?.session.status === 'working' || sending ? 3_000 : false),
+    refetchInterval: (q) => liveInterval(q.state.data?.session.status === 'working' || sending ? 3_000 : false, streamLive),
   });
   const [view, setView] = useState<WorkspaceView>(initialView);
   const changeView = (next: WorkspaceView) => {
@@ -76,7 +78,7 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
     queryKey: qk.claudeSessionGraph(sessionId),
     queryFn: () => getClaudeSessionGraph(sessionId),
     enabled: !!sessionId && view === 'map' && query.isSuccess,
-    refetchInterval: (q) => (working || q.state.data?.status === 'running' ? 2_000 : false),
+    refetchInterval: (q) => liveInterval(working || q.state.data?.status === 'running' ? 2_000 : false, streamLive),
   });
   const now = useNow(15_000);
 
