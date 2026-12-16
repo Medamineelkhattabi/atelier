@@ -116,7 +116,7 @@ async def test_platform_mcp_bridge_serves_agents(platform, config):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             names = {t.name for t in (await session.list_tools()).tools}
-            assert {"list_agents", "run_agent", "get_run"} <= names
+            assert {"list_agents", "list_projects", "run_agent", "get_run"} <= names
             listed = await session.call_tool("list_agents", {})
             agents = json.loads(listed.content[0].text)
             assert any(a["id"] == "research" for a in agents)
@@ -125,6 +125,25 @@ async def test_platform_mcp_bridge_serves_agents(platform, config):
             result = await session.call_tool("run_agent", {"agent_id": "helper", "task": "say hello", "wait_s": 20})
             payload = json.loads(result.content[0].text)
             assert payload["status"] == "completed", payload
+            assert payload["follow_it"].endswith(f"/workspace/{payload['run_id']}")
+            # A task handed off from inside a project's folder is filed under that project.
+            folder = config.workspace_roots[0] / "shop"
+            (folder / "app").mkdir(parents=True)
+            platform.projects.create(name="Shop", actor="owner", workspace=str(folder))
+            projects = json.loads((await session.call_tool("list_projects", {})).content[0].text)
+            assert any(p["id"] == "shop" and p["folder"] == str(folder) for p in projects)
+            filed = await session.call_tool(
+                "run_agent", {"agent_id": "helper", "task": "look", "workspace": str(folder / "app"), "wait_s": 20}
+            )
+            filed = json.loads(filed.content[0].text)
+            assert filed["status"] == "completed" and filed["project"] == "Shop", filed
+            with platform.db.session() as db:
+                from pae.db import Run
+
+                run = db.get(Run, filed["run_id"])
+                assert run.project_id == "shop" and run.workspace == str((folder / "app").resolve())
+            unknown = await session.call_tool("run_agent", {"task": "x", "project_id": "nope"})
+            assert unknown.is_error and "not an Atelier project" in unknown.content[0].text
     finally:
         server.should_exit = True
         await serving

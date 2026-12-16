@@ -51,13 +51,21 @@ Its tools appear as `mcp__<server>__<tool>`, behind the same gate (default `ask`
 output treated as untrusted). Add the tool names to an agent's `tools` list.
 Starting such a server may download its package: that is your decision.
 
-## Use platform agents from another project
+## Hand work from Claude Code to Atelier
 
-1. Create an API token with `POST /api/tokens` (the screen for it was removed from the UI to keep it simple).
-2. In the project: `pae init . --with platform`, or add the `.mcp.json` from `templates/platform`.
-3. Set `PAE_API_TOKEN` in the environment Claude Code runs in. Claude Code then has
-   `list_agents`, `run_agent` and `get_run`; every run still goes through the
-   platform's permissions, approvals and history.
+Atelier's MCP bridge (`pae mcp-serve`, `pae/mcp_server.py`) gives Claude Code four tools: `list_agents`,
+`list_projects`, `run_agent` and `get_run`. A task handed off this way is an ordinary Atelier task: it goes through
+the permission gate and approvals, appears in the Live Workspace and My Work, and is filed under the Atelier project
+that owns its folder (the `workspace` given, or else the folder Claude Code works in), so that project's notes and
+private folders apply. Without `agent_id`, the project's direct member takes it (the Software Engineer in a code
+project), else the Coordinator.
+
+1. Create an API token with `POST /api/tokens` from the owner session (the screen for it was removed from the UI to
+   keep it simple).
+2. Register the bridge for every folder (user scope), passing the JSON on stdin so the token stays off the command
+   line: `claude mcp add-json --scope user atelier -` with
+   `{"type": "stdio", "command": "<repo>/backend/.venv/Scripts/pae.exe", "args": ["mcp-serve", "--url", "http://127.0.0.1:8600"], "env": {"PAE_API_TOKEN": "<token>"}}`.
+3. Start a new Claude Code session and ask, for example: "Have Atelier's Security Engineer review this change."
 
 Automation can call the HTTP API directly with `Authorization: Bearer <token>`
 (`POST /api/runs`, `GET /api/runs/{id}`); OpenAPI docs at `/api/docs`.
