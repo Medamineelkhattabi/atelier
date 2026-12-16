@@ -435,6 +435,21 @@ def _new_turn(index: int, text: str, at: str | None) -> dict:
 
 ACTION_REQUESTS = 5  # the newest requests show each of their actions on the map
 ACTION_LIMIT = 15  # actions shown per request; earlier ones are counted in one node
+CATEGORIES = {  # what kind of work an action is, for the map's colours and icons
+    "Read": "read", "NotebookRead": "read", "Edit": "edit", "Write": "edit", "MultiEdit": "edit",
+    "NotebookEdit": "edit", "Bash": "run", "PowerShell": "run", "BashOutput": "run", "KillShell": "run",
+    "Grep": "search", "Glob": "search", "LS": "search", "WebFetch": "web", "WebSearch": "web", "TodoWrite": "plan",
+    "Task": "helper", "Agent": "helper",
+}  # fmt: skip
+
+
+def category(name: str) -> str:
+    """read, edit, run, search, web, plan, helper, tool (a connected tool) or other."""
+    if name.startswith("mcp__"):
+        return "tool"
+    return CATEGORIES.get(name, "other")
+
+
 GROUPED = {  # consecutive actions of these kinds make one node
     "Read": "Read {n} files",
     "Grep": "Searched {n} times",
@@ -491,6 +506,14 @@ def _read_turns(entries: list[dict]) -> tuple[list[dict], bool]:
                     action = {
                         "name": name,
                         "summary": tool_summary(name, args),
+                        "file": next(
+                            (
+                                str(args[k])
+                                for k in ("file_path", "notebook_path", "path")
+                                if isinstance(args.get(k), str)
+                            ),
+                            None,
+                        ),
                         "helper": str(args.get("subagent_type") or "general-purpose") if helper else None,
                         "title": str(args.get("description") or "Helper")[:160] if helper else None,
                         "prompt": str(args.get("prompt") or "") if helper else "",
@@ -626,6 +649,8 @@ def session_graph(
                 finished_at=last["finished_at"],
                 usage=_zero_usage(_seconds(first["started_at"], last["finished_at"])),
                 tools_used={first["name"]: len(group)},
+                category="helper" if first["helper"] else category(first["name"]),
+                files=list(dict.fromkeys(a["file"] for a in group if a["file"]))[:20],
             )  # fmt: skip
             edge(previous_action or request_id, node["id"], "depends_on" if previous_action else "delegates")
             previous_action = node["id"]
@@ -674,6 +699,10 @@ def session_graph(
             finished_at=None if live else turn["finished_at"],
             usage=usage,
             tools_used=dict(turn["tools"]),
+            categories=_categories(turn["actions"]),
+            files_changed=list(
+                dict.fromkeys(a["file"] for a in turn["actions"] if a["file"] and category(a["name"]) == "edit")
+            )[:50],
         )  # fmt: skip
         edge(previous or root_id, request_id, "depends_on" if previous else "delegates")
         if position >= len(turns) - ACTION_REQUESTS:
@@ -751,3 +780,12 @@ def name_problem(name: str) -> str | None:
     if len(name) > NAME_LIMIT or "\n" in name or "\r" in name:
         return f"a name is one line of at most {NAME_LIMIT} characters"
     return None
+
+
+def _categories(actions: list[dict]) -> dict[str, int]:
+    """How many actions of each kind a request made (its work at a glance)."""
+    counts: dict[str, int] = {}
+    for action in actions:
+        kind = "helper" if action["helper"] else category(action["name"])
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts

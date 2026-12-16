@@ -338,3 +338,15 @@ def test_connected_tools_are_named_plainly():
     assert cs.tool_summary("mcp__Claude_Browser__browser_batch", {}) == "Used browser batch (Claude Browser)"
     assert cs.tool_summary("mcp__github__create_issue", {}) == "Used create issue (github)"
     assert cs.tool_summary("Unknown", {}) == "Unknown"
+
+
+def test_the_map_knows_each_actions_kind_and_each_requests_files(tmp_path):
+    idle(write_session(tmp_path, helper_lines()))
+    nodes = {n["id"]: n for n in cs.ClaudeSessions(tmp_path).graph(SID)["nodes"]}
+    t1, t2 = f"task:{SID}:t1", f"task:{SID}:t2"
+    assert [nodes[f"{t1}:a{k}"]["category"] for k in (1, 2, 3)] == ["read", "edit", "run"]
+    assert nodes[f"{t1}:a2"]["files"] == ["app/login.py"] and nodes[f"{t2}:a1"]["category"] == "helper"
+    assert nodes[t1]["categories"] == {"read": 1, "edit": 1, "run": 1} and nodes[t1]["files_changed"] == [
+        "app/login.py"
+    ]
+    assert cs.category("mcp__github__create_issue") == "tool" and cs.category("Mystery") == "other"

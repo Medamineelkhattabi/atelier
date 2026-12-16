@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef } from 'react';
 import type { ExecutionGraph, RunDetailResponse, RunEvent } from '../../api/types';
 import { cx } from '../../lib/cx';
+import { SessionCanvas } from '../claude/SessionCanvas';
 import { NodeInspector } from './NodeInspector';
 import { OrchestrationCanvas, type MapSource } from './OrchestrationCanvas';
 import type { Names } from './steps';
@@ -52,7 +53,7 @@ export function MapView({
     const id = returnFocus.current;
     if (!id) return;
     window.setTimeout(() => {
-      const node = [...document.querySelectorAll<SVGElement>('[data-node-id]')].find((el) => el.getAttribute('data-node-id') === id);
+      const node = [...document.querySelectorAll<HTMLElement | SVGElement>('[data-node-id]')].find((el) => el.getAttribute('data-node-id') === id);
       node?.focus();
     }, 0);
   }, [onSelectedChange]);
@@ -70,7 +71,11 @@ export function MapView({
     <div className={cx('grid gap-4', selected && 'xl:grid-cols-[minmax(0,1fr)_24rem]')}>
       <div className="min-w-0 space-y-2">
         <div className="h-[55vh] min-h-[320px] lg:h-[calc(100vh-20rem)] lg:min-h-[460px]">
-          <OrchestrationCanvas graph={graph} selectedId={selected} onSelect={select} agentNames={names} source={source} liveId={liveId} />
+          {source === 'session' ? (
+            <SessionCanvas graph={graph} selectedId={selected} onSelect={select} liveId={liveId} />
+          ) : (
+            <OrchestrationCanvas graph={graph} selectedId={selected} onSelect={select} agentNames={names} source={source} liveId={liveId} />
+          )}
         </div>
         <p className="text-xs text-zinc-500 dark:text-zinc-400">{selected ? 'Escape closes the details.' : 'Select a box to see its details.'}</p>
       </div>
