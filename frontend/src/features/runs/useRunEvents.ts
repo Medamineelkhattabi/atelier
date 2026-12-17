@@ -1,12 +1,25 @@
 // Live events of one run tree.
-// While the tree is active: EventSource on /api/runs/{root}/stream (replays history, then live;
-// the browser reconnects with Last-Event-ID). When it is not active: one GET /events.
+// While the tree is active: EventSource on /api/runs/{root}/stream (replays the whole history, then live;
+// the browser reconnects with Last-Event-ID). When it is not active: GET /events, page after page.
 // Events are deduplicated by id and kept in id order.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getRunEvents, runStreamUrl } from '../../api/endpoints';
 import type { RunEvent } from '../../api/types';
 import { mergeEvents } from './timelineModel';
+
+/** Reads every stored event after `after`, one page after the other, until the last one (or `stopped()`). */
+export async function readHistory(rootRunId: string, after: number, onPage: (events: RunEvent[]) => void, stopped: () => boolean = () => false): Promise<void> {
+  let cursor = after;
+  for (;;) {
+    const page = await getRunEvents(rootRunId, cursor); // bounded pages: `has_more` says another follows
+    if (stopped()) return;
+    onPage(page.events);
+    const last = page.events.length ? page.events[page.events.length - 1]!.id : cursor;
+    if (!page.has_more || last <= cursor) return;
+    cursor = last;
+  }
+}
 
 export type ConnectionState = 'idle' | 'loading' | 'connecting' | 'open' | 'reconnecting' | 'closed' | 'unsupported';
 
@@ -73,6 +86,7 @@ export function useRunEvents(
       return;
     }
     setConnection('connecting');
+    let disposed = false;
     const source = new EventSource(runStreamUrl(rootRunId, lastId.current), { withCredentials: true });
     source.onopen = () => {
       setConnection('open');
@@ -89,15 +103,17 @@ export function useRunEvents(
       if (source.readyState === EventSource.CLOSED) {
         setConnection('closed');
         // The stream was refused (expired session, deleted run...): read what is stored.
-        getRunEvents(rootRunId, lastId.current).then(
-          (response) => push(response.events),
-          (err: unknown) => setError(err),
-        );
+        readHistory(rootRunId, lastId.current, push, () => disposed).catch((err: unknown) => {
+          if (!disposed) setError(err);
+        });
       } else {
         setConnection('reconnecting');
       }
     };
-    return () => source.close();
+    return () => {
+      disposed = true;
+      source.close();
+    };
   }, [rootRunId, live, attempt, push]);
 
   // History only, when the tree is not active (and to catch trailing events after it ends).
@@ -105,10 +121,9 @@ export function useRunEvents(
     if (!rootRunId || live) return;
     let cancelled = false;
     setConnection('loading');
-    getRunEvents(rootRunId, lastId.current).then(
-      (response) => {
+    readHistory(rootRunId, lastId.current, push, () => cancelled).then(
+      () => {
         if (cancelled) return;
-        push(response.events);
         setConnection('idle');
       },
       (err: unknown) => {

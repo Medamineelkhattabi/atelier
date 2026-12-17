@@ -34,6 +34,7 @@ import {
   Toggle,
 } from '../components/ui';
 import { useToast } from '../components/toast';
+import { ProjectSessions } from '../features/claude/ProjectSessions';
 import { useProjectSelection } from '../features/projects/ProjectContext';
 import { ProjectSecrets } from '../features/projects/ProjectSecrets';
 import { CONTEXT_TEMPLATE, parsePrivatePaths, validateName } from '../features/projects/projectForm';
@@ -206,6 +207,7 @@ function OverviewTab({ project, onSaved, onOpenNotes }: { project: Project; onSa
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div className="min-w-0 space-y-4">
         <RecentWork project={project} />
+        <ProjectSessions projectId={project.id} />
       </div>
       <aside className="min-w-0 space-y-4">
         <Card>

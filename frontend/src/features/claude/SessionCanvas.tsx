@@ -30,7 +30,7 @@ import {
 import type { ExecutionGraph, GraphNode, RootGraphNode, TaskGraphNode } from '../../api/types';
 import { cx } from '../../lib/cx';
 import { formatDuration, formatTime, formatTokens } from '../../lib/format';
-import { nodeStatus } from '../workspace/graphText';
+import { nodeStatus, requestNumber } from '../workspace/graphText';
 import { AgentChip } from './sessionParts';
 
 // ------------------------------------------------------------------ kinds of work
@@ -59,7 +59,7 @@ export const KINDS: Record<ActionKind, KindStyle> = {
 };
 const KIND_ORDER: ActionKind[] = ['read', 'search', 'edit', 'run', 'web', 'tool', 'helper', 'plan', 'other'];
 
-const TOOL_KIND: Record<string, ActionKind> = {
+export const TOOL_KIND: Record<string, ActionKind> = {
   Read: 'read', NotebookRead: 'read', Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', Bash: 'run',
   PowerShell: 'run', BashOutput: 'run', KillShell: 'run', Grep: 'search', Glob: 'search', LS: 'search', WebFetch: 'web',
   WebSearch: 'web', TodoWrite: 'plan', Task: 'helper', Agent: 'helper',
@@ -95,7 +95,7 @@ function dirName(path: string): string {
 export function actionLines(node: SessionNode, kind: ActionKind, agentName: (id: string) => string): { main: string; sub: string; mono: boolean } {
   const title = node.title.trim();
   const files = node.files ?? [];
-  const grouped = /^(Read|Searched|Listed|Opened|Searched the web) \d+ /.test(title);
+  const grouped = /^(Read|Searched|Listed|Listed files|Opened|Searched the web) \d+ /.test(title);
   if (kind === 'helper') return { main: title.replace(/^Helper:\s*/, ''), sub: agentName(node.agent_id), mono: false };
   if ((kind === 'read' || kind === 'edit') && files.length > 0) {
     const main = files.length > 1 ? `${files.length} files` : baseName(files[0]!);
@@ -362,7 +362,7 @@ export function SessionCanvas({ graph, selectedId, onSelect, liveId = null, clas
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     const target = event.target as Element;
-    if (event.button !== 0 || target.closest('[data-node-id]') || target.closest('[data-overlay]')) return;
+    if (event.button !== 0 || target.closest('[data-card]') || target.closest('[data-overlay]')) return;
     drag.current = { pointer: event.pointerId, startX: event.clientX, startY: event.clientY, x: view.x, y: view.y };
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
@@ -395,6 +395,15 @@ export function SessionCanvas({ graph, selectedId, onSelect, liveId = null, clas
   };
 
   const stats = useMemo(() => sessionStats(graph, layout), [graph, layout]);
+  /** A card that gets the focus (Tab, or back from its details) is brought into view by moving the map. */
+  const showCard = (box: Box) => {
+    const { w, h } = size();
+    const left = view.x + box.x * view.k;
+    const top = view.y + box.y * view.k;
+    if (left >= 0 && top >= 0 && left + box.w * view.k <= w && top + box.h * view.k <= h) return;
+    interacted.current = true;
+    centreOn(box, view.k);
+  };
 
   return (
     <div
@@ -407,6 +416,11 @@ export function SessionCanvas({ graph, selectedId, onSelect, liveId = null, clas
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onScroll={(event) => {
+        // The map moves by its own transform: undo any scroll the browser makes to show a focused card.
+        event.currentTarget.scrollLeft = 0;
+        event.currentTarget.scrollTop = 0;
+      }}
       className={cx(
         'relative h-full w-full cursor-grab touch-none select-none overflow-hidden rounded-xl border border-zinc-200 active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 dark:border-zinc-800',
         'bg-[radial-gradient(circle_at_1px_1px,theme(colors.zinc.300)_1px,transparent_0)] bg-zinc-50 dark:bg-[radial-gradient(circle_at_1px_1px,theme(colors.zinc.800)_1px,transparent_0)] dark:bg-zinc-950',
@@ -416,7 +430,7 @@ export function SessionCanvas({ graph, selectedId, onSelect, liveId = null, clas
     >
       <p className="sr-only">
         {`${stats.requests} request${stats.requests === 1 ? '' : 's'} and ${stats.actions} action${stats.actions === 1 ? '' : 's'}. `}
-        Drag to move the map; scroll, the zoom buttons or the plus and minus keys to zoom; 0 fits the map. Tab moves between cards, Enter or
+        Drag to move the map; scroll, the zoom buttons or the plus and minus keys to zoom; 0 shows the whole map, or the live work when the map is too large. Tab moves between cards, Enter or
         Space opens the details, Escape closes them.
       </p>
       <div
@@ -478,6 +492,7 @@ export function SessionCanvas({ graph, selectedId, onSelect, liveId = null, clas
               selected={selectedId === box.nodeId && box.role !== 'answer'}
               live={liveId === box.nodeId && box.role !== 'answer'}
               onSelect={onSelect}
+              onFocusCard={showCard}
               stats={stats}
             />
           );
@@ -570,18 +585,24 @@ interface MapCardProps {
   selected: boolean;
   live: boolean;
   onSelect: (id: string) => void;
+  onFocusCard: (box: Box) => void;
   stats: Stats;
 }
 
-function MapCard({ box, node, graph, layout, agentName, selected, live, onSelect, stats }: MapCardProps) {
+function MapCard({ box, node, graph, layout, agentName, selected, live, onSelect, onFocusCard, stats }: MapCardProps) {
   const status = nodeStatus(node);
-  const index = box.role === 'request' ? layout.requests.findIndex((r) => r.id === node.id) + 1 : 0;
+  // The request's own number (the same in Steps and in its details), else its place on the map.
+  // 0: a request whose start is not read (a long session read from its middle).
+  const earlier = node.kind === 'task' && node.task_id === 't0';
+  const index = box.role !== 'request' || earlier ? 0 : ((node.kind === 'task' ? requestNumber(node) : null) ?? layout.requests.findIndex((r) => r.id === node.id) + 1);
   const label = cardLabel(box, node, index, status.label, agentName, graph.title);
   return (
     <div
       role="button"
       tabIndex={0}
+      data-card
       data-node-id={box.role === 'answer' ? undefined : box.nodeId}
+      onFocus={() => onFocusCard(box)}
       data-role={box.role}
       data-status={node.status}
       data-live={live ? 'true' : undefined}
@@ -614,7 +635,7 @@ function cardLabel(box: Box, node: GraphNode, index: number, status: string, age
   if (box.role === 'session') return `Session: ${title}. ${agentName('coding-agent')}. Status: ${status}`;
   if (box.role === 'result') return `Latest answer. Status: ${status}`;
   if (node.kind !== 'task') return status;
-  if (box.role === 'request') return `Request ${index}: ${node.title}. Status: ${status}`;
+  if (box.role === 'request') return `${index ? `Request ${index}` : 'Earlier request'}: ${node.title}. Status: ${status}`;
   if (box.role === 'answer') return `Answer to request: ${node.title}`;
   if (node.agent_id.startsWith('helper:')) return `Helper (${node.agent_id.slice(7)}): ${node.title}. Status: ${status}`;
   return `Action: ${node.title}. Status: ${status}`;
@@ -713,7 +734,7 @@ function RequestCard({ node, index, live }: { node: SessionNode; index: number; 
       )}
     >
       <div className="flex items-center gap-2">
-        <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-accent-600 px-1.5 text-[11px] font-semibold text-white">{index}</span>
+        <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-accent-600 px-1.5 text-[11px] font-semibold text-white">{index || '…'}</span>
         <StatusPill status={node.status} />
         <span className="ml-auto truncate text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
           {formatTime(node.started_at)}

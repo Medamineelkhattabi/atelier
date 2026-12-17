@@ -87,8 +87,9 @@ export function SessionComposer({
   const [sentId, setSentId] = useState<string | null>(null);
   const send = useMutation({
     mutationFn: (message: string) => sendSessionMessage(sessionId, message),
-    onSuccess: (message) => {
-      setText('');
+    onSuccess: (message, sent) => {
+      // Clear the box only if it still holds what was sent: text typed meanwhile stays.
+      setText((current) => (current.trim() === sent.trim() ? '' : current));
       setSentId(message.id);
       queryClient.setQueryData<SentMessageList>(qk.claudeSessionMessages(sessionId), (old) =>
         old ? { ...old, items: [...old.items.filter((m) => m.id !== message.id), message] } : old,

@@ -16,6 +16,7 @@ import { approvalWords } from '../approvals/approvalText';
 import { TimeLeft } from '../approvals/ApprovalCard';
 import { projectLabel, useProjectNames } from '../projects/ProjectContext';
 import { TaskItem } from '../work/TaskItem';
+import { useTasksAwaitingApproval } from '../work/useAwaitingApproval';
 
 type Agents = Agent[] | undefined;
 
@@ -161,6 +162,7 @@ export function InProgress({ projectId, agents }: { projectId: string | null; ag
   const runs = useRoots({ project_id: projectId ?? undefined, status: 'queued,running,waiting_approval', root_only: true, limit: 10 }, 15_000);
   const now = useNow(1000, (runs.data?.items.length ?? 0) > 0);
   const names = useProjectNames();
+  const awaitingApproval = useTasksAwaitingApproval();
   if (runs.isPending) return null;
   if (runs.isError) {
     return (
@@ -174,7 +176,14 @@ export function InProgress({ projectId, agents }: { projectId: string | null; ag
     <Section id="home-active" title="In progress">
       <ul className={LIST}>
         {runs.data.items.map((run) => (
-          <TaskItem key={run.id} run={run} agents={agents} now={now} projectName={projectId ? null : run.project_id ? projectLabel(run.project_id, names) : null} />
+          <TaskItem
+            key={run.id}
+            run={run}
+            agents={agents}
+            now={now}
+            needsApproval={awaitingApproval.has(run.id)}
+            projectName={projectId ? null : run.project_id ? projectLabel(run.project_id, names) : null}
+          />
         ))}
       </ul>
     </Section>

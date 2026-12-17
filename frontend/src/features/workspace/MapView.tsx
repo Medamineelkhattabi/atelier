@@ -54,7 +54,7 @@ export function MapView({
     if (!id) return;
     window.setTimeout(() => {
       const node = [...document.querySelectorAll<HTMLElement | SVGElement>('[data-node-id]')].find((el) => el.getAttribute('data-node-id') === id);
-      node?.focus();
+      node?.focus({ preventScroll: true });
     }, 0);
   }, [onSelectedChange]);
   useEffect(() => {

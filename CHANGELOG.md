@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-17
+
+- **See exactly what your coding agent changed.** A session's new **Changes** view shows every edit to every file as
+  a diff (removed lines in red, added in green), by file, with the request it was made for, when, and whether it
+  applied. Steps open an edit as its diff and a command like a terminal; each request starts with a one-line summary
+  (files read and changed, lines, commands, failures, time). The session's to-do list shows with its progress, and
+  its own end-of-request summary shows as text.
+- **Sessions on project pages.** Each project's page lists its coding agent sessions, the working ones first.
+- **Task workspace fixes.** A task's map refreshes after Continue or Stop; a long task's history is read to its
+  end (page after page, never cut); a step still running shows its time so far instead of 0; a task whose step
+  waits for you shows as "Needs your approval" and matches that filter; an interrupted task reads "Interrupted",
+  not failed; hand-off labels fit between their boxes; durations and counts round correctly ("1m 00s", not
+  "0m 60s"); the project list costs a few queries instead of three per project, and its pages refresh far less often.
+- **Review fixes.** Secrets in a session's tool inputs are redacted value by value (never through their JSON text),
+  and a secret you store later is hidden on pages already open; a session busy with a long command or waiting on a
+  prompt stays "working" (so no message can be sent into it); messages are sent from the session's own folder;
+  request numbers match between Steps, the map and its details; a failed background refresh no longer replaces the
+  page; the live link catches up after a drop; the pages hear at once when a session stops working.
+
 ## 2026-12-16
 
 - **Real time.** What your coding agent does shows in Atelier about an eighth of a second later (it was 2 to 5 seconds):

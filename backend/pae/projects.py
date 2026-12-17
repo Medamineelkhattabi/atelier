@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 
 from pae.db import AuditEntry, Database, Project, Run
 from pae.tools.base import is_blocked, is_protected, set_blocked_paths
@@ -120,6 +121,9 @@ def project_instructions(workspace: str | Path) -> str:
 
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 ACTIVE = ("queued", "running", "waiting_approval")
+#: How long what a project's folder holds (an app to watch, code, Claude Code memory) is reused before the folder is
+#: looked at again. The project list is read often while tasks run; a change made through the platform resets it.
+FOLDER_FACTS_TTL_S = 30.0
 
 
 class ProjectError(ValueError):
@@ -210,6 +214,8 @@ class ProjectService:
         self.protected = [Path(p).resolve() for p in (protected_dirs or [])]
         # The owner's own Claude Code home, read only for each project's memory notes.
         self.claude_home = claude_home or Path.home() / ".claude"
+        # (workspace, Claude Code home) -> (when read, what the folder holds): see FOLDER_FACTS_TTL_S.
+        self._folder_facts: dict[tuple[str, str], tuple[float, dict]] = {}
         self.refresh_blocked()
 
     def refresh_blocked(self) -> None:
@@ -223,16 +229,46 @@ class ProjectService:
 
     # ------------------------------------------------------------ queries
 
-    def _stats(self, session, project_id: str) -> dict:
-        query = session.query(Run).filter(Run.project_id == project_id, Run.parent_run_id.is_(None))
-        last = session.query(func.max(Run.created_at)).filter(Run.project_id == project_id).scalar()
-        return {
-            "runs": query.count(),
-            "active": query.filter(Run.status.in_(ACTIVE)).count(),
-            "last_run_at": last.isoformat() if last else None,
-        }
+    def _stats(self, session, project_ids: list[str]) -> dict[str, dict]:
+        """Tasks (root runs), tasks in progress and the last run of each project, in two queries for all of them."""
+        stats = {i: {"runs": 0, "active": 0, "last_run_at": None} for i in project_ids}
+        if not project_ids:
+            return stats
+        in_progress = func.sum(case((Run.status.in_(ACTIVE), 1), else_=0))
+        for project_id, runs, active in (
+            session.query(Run.project_id, func.count(Run.id), in_progress)
+            .filter(Run.project_id.in_(project_ids), Run.parent_run_id.is_(None))
+            .group_by(Run.project_id)
+        ):
+            stats[project_id].update(runs=runs, active=int(active or 0))
+        for project_id, last in (
+            session.query(Run.project_id, func.max(Run.created_at))
+            .filter(Run.project_id.in_(project_ids))
+            .group_by(Run.project_id)
+        ):
+            stats[project_id]["last_run_at"] = last.isoformat() if last else None
+        return stats
 
-    def _dict(self, session, project: Project) -> dict:
+    def _folder(self, workspace: str) -> dict:
+        """What the project's folder holds, read at most once per FOLDER_FACTS_TTL_S."""
+        key, now = (workspace, str(self.claude_home)), time.monotonic()
+        cached = self._folder_facts.get(key)
+        if cached and now - cached[0] < FOLDER_FACTS_TTL_S:
+            return cached[1]
+        facts = {
+            "watchable": compose_file(workspace) is not None,
+            "direct_member": direct_member(workspace),
+            "claude_memory": self._memory_summary(workspace),
+        }
+        self._folder_facts[key] = (now, facts)
+        return facts
+
+    def _forget_folder(self, workspace: str) -> None:
+        for key in [k for k in list(self._folder_facts) if k[0] == workspace]:  # a copy: other threads may add
+            self._folder_facts.pop(key, None)
+
+    def _dict(self, project: Project, stats: dict) -> dict:
+        folder = self._folder(project.workspace)
         return {
             "id": project.id,
             "name": project.name,
@@ -242,30 +278,32 @@ class ProjectService:
             "tags": project.tags or [],
             "private_paths": project.private_paths or [],
             "trust_edits": bool(project.trust_edits),
-            "watch": {
-                "on": bool((project.watch or {}).get("on")),
-                "available": compose_file(project.workspace) is not None,
-            },
-            "direct_member": direct_member(project.workspace),
+            "watch": {"on": bool((project.watch or {}).get("on")), "available": folder["watchable"]},
+            "direct_member": folder["direct_member"],
             "external": not self._inside_roots(Path(project.workspace)),
-            "claude_memory": self._memory_summary(project.workspace),
+            "claude_memory": folder["claude_memory"],
             "archived": project.archived,
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
-            "stats": self._stats(session, project.id),
+            "stats": stats,
         }
+
+    def _one(self, session, project: Project) -> dict:
+        return self._dict(project, self._stats(session, [project.id])[project.id])
 
     def list(self, include_archived: bool = False) -> list[dict]:
         with self.db.session() as session:
             query = session.query(Project)
             if not include_archived:
                 query = query.filter(Project.archived.is_(False))
-            return [self._dict(session, p) for p in query.order_by(Project.name)]
+            projects = query.order_by(Project.name).all()
+            stats = self._stats(session, [p.id for p in projects])
+            return [self._dict(p, stats[p.id]) for p in projects]
 
     def get(self, project_id: str) -> dict | None:
         with self.db.session() as session:
             project = session.get(Project, project_id)
-            return self._dict(session, project) if project else None
+            return self._one(session, project) if project else None
 
     def require_active(self, project_id: str) -> dict:
         project = self.get(project_id)
@@ -341,7 +379,8 @@ class ProjectService:
                 AuditEntry(actor=actor, action="project.create", target=candidate, details={"workspace": str(path)})
             )
             session.flush()
-            result = self._dict(session, project)
+            self._forget_folder(str(path))
+            result = self._one(session, project)
         self.refresh_blocked()
         return result
 
@@ -368,7 +407,8 @@ class ProjectService:
                 AuditEntry(actor=actor, action="project.update", target=project_id, details={"fields": sorted(changes)})
             )
             session.flush()
-            result = self._dict(session, project)
+            self._forget_folder(project.workspace)  # the owner may have just added what they now turn on
+            result = self._one(session, project)
         self.refresh_blocked()
         return result
 
@@ -381,6 +421,7 @@ class ProjectService:
                 raise ProjectConflict("the project has runs: archive it instead of deleting it")
             session.delete(project)
             session.add(AuditEntry(actor=actor, action="project.delete", target=project_id, details={}))
+            self._forget_folder(project.workspace)
         self.refresh_blocked()
 
     def watched(self) -> list[dict]:

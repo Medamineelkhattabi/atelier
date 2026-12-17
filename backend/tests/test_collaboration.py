@@ -267,13 +267,58 @@ async def test_approval_inside_a_task_is_shown_on_the_task_and_resolved(crew):
     assert node["pending_approvals"] == 1
     active = {e["kind"] for e in graph["edges"] if e["active"]}
     assert {"approval", "delegates"} <= active
+    # Its attempt has not finished: its duration is not known yet (the page counts the time so far), never 0.
+    assert node["usage"]["duration_s"] is None
+
+    # The task itself is still at work, but one of its steps waits for the owner: it needs the owner's approval.
+    assert graph["status"] == "running"
+    assert run_id in listed_ids(crew, "waiting_approval")
+    assert run_id in listed_ids(crew, "queued,running")
 
     await crew.manager.approvals.decide(requested["data"]["approval_id"], True, "fine", "owner")
     assert (await wait_for(crew, run_id))["status"] == "completed"
     graph = graph_of(crew, run_id)
     assert next(n for n in graph["nodes"] if n["kind"] == "approval")["status"] == "approved"
-    assert tasks_of(graph)["w"]["status"] == "completed"
+    node = tasks_of(graph)["w"]
+    assert node["status"] == "completed" and node["usage"]["duration_s"] >= 0
+    assert node["tools_used"] == {"fs_write": 1}, "tools are counted from the recorded tool calls"
+    assert graph["last_event_id"] == max(e["id"] for e in events_of(crew, run_id))
     assert (crew.config.default_workspace / "out.txt").read_text() == "hello"
+    assert run_id not in listed_ids(crew, "waiting_approval")
+
+
+def listed_ids(platform, status: str) -> set[str]:
+    from pae.api.run_routes import list_runs
+
+    class Request:
+        class app:
+            class state:
+                pass
+
+    Request.app.state.platform = platform
+    listing = list_runs(
+        Request(),
+        identity={"actor": "owner"},
+        status=status,
+        agent_id=None,
+        q=None,
+        kind=None,
+        project_id=None,
+        origin=None,
+        root_only=True,
+        limit=50,
+        offset=0,
+    )
+    return {item["id"] for item in listing["items"]}
+
+
+async def test_an_interrupted_task_shows_its_result_as_interrupted_not_failed(crew):
+    run_id = await run_plan(crew, [task("a", "worker-a")], {"worker-a": [{"text": "A found 42"}]})
+    await wait_for(crew, run_id)
+    with crew.db.session() as session:
+        session.get(Run, run_id).status = "interrupted"  # what a restart leaves: it can be continued
+    result = next(n for n in graph_of(crew, run_id)["nodes"] if n["kind"] == "result")
+    assert result["status"] == "interrupted"
 
 
 async def test_pause_holds_new_tasks_until_unpaused(crew):

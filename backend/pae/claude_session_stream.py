@@ -15,7 +15,7 @@ import logging
 import time
 from pathlib import Path
 
-from pae.claude_sessions import ClaudeSessions
+from pae.claude_sessions import WORKING_S, ClaudeSessions
 
 log = logging.getLogger("pae.claude_session_stream")
 
@@ -60,6 +60,7 @@ class SessionStream:
     async def _watch(self) -> None:
         known: dict[Path, tuple[int, int]] = {}
         hot: set[Path] = set()
+        quiet: set[Path] = set()  # files already announced as gone quiet (the session stops working)
         last_scan = 0.0
         first = True
         try:
@@ -89,6 +90,7 @@ class SessionStream:
                     before = known.get(path)
                     if before != key:
                         known[path] = key
+                        quiet.discard(path)
                         self._publish(
                             {
                                 "session_id": path.stem,
@@ -97,8 +99,14 @@ class SessionStream:
                                 "written_at_ms": stat.st_mtime_ns // 1_000_000,  # to measure the delay
                             }
                         )
+                    elif path not in quiet and time.time() - stat.st_mtime > WORKING_S:
+                        # A session stops working when its file has been quiet this long: nothing is written then,
+                        # so this note is what tells the pages at once (its status, the live list, the badge).
+                        quiet.add(path)
+                        self._publish({"session_id": path.stem, "size": stat.st_size, "new": False, "quiet": True})
                     elif time.time() - stat.st_mtime > HOT_S:
                         hot.discard(path)
+                        quiet.discard(path)
                 await asyncio.sleep(self.poll_s)
         except asyncio.CancelledError:
             raise

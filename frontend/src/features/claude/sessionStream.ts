@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 /** How long changes are gathered before a refresh: Claude Code may write several lines in a burst. */
 export const BATCH_MS = 60;
 const LIST_BATCH_MS = 300;
+const CLOSED = 2; // EventSource.CLOSED: the browser will not retry
 /** The periodic check while the live connection is up: only a safety net. */
 export const SAFETY_NET_MS = 30_000;
 
@@ -43,9 +44,13 @@ export function useSessionStream(enabled = true) {
   const queryClient = useQueryClient();
   useEffect(() => {
     if (!enabled || typeof EventSource === 'undefined') return;
-    const source = new EventSource('/api/claude-sessions/stream');
     const waiting = new Map<string, number>();
     let listTimer: number | null = null;
+    let source: EventSource | null = null;
+    let reopenTimer: number | null = null;
+    let lost = false; // the link dropped since it last worked: changes may have been missed
+    let delay = 1_000;
+    let stopped = false;
 
     const refresh = (sessionId: string) => {
       if (!waiting.has(sessionId)) {
@@ -53,7 +58,7 @@ export function useSessionStream(enabled = true) {
           sessionId,
           window.setTimeout(() => {
             waiting.delete(sessionId);
-            for (const part of ['detail', 'graph', 'messages']) {
+            for (const part of ['detail', 'graph', 'changes', 'messages']) {
               void queryClient.invalidateQueries({ queryKey: ['claude-sessions', part, sessionId], exact: true });
             }
           }, BATCH_MS),
@@ -68,18 +73,43 @@ export function useSessionStream(enabled = true) {
       }
     };
 
-    source.onopen = () => setConnected(true);
-    source.onerror = () => setConnected(false); // the browser reconnects by itself (the server asks for 1 s)
-    source.addEventListener('session', (event) => {
-      try {
-        const note = JSON.parse((event as MessageEvent<string>).data) as { session_id?: string };
-        if (note.session_id) refresh(String(note.session_id));
-      } catch {
-        // not a note this page understands
-      }
-    });
+    const open = () => {
+      const current = new EventSource('/api/claude-sessions/stream');
+      source = current;
+      current.onopen = () => {
+        setConnected(true);
+        delay = 1_000;
+        // Back after a drop: whatever changed meanwhile sent no note, so every session on screen reads again.
+        if (lost) void queryClient.invalidateQueries({ queryKey: ['claude-sessions'] });
+        lost = false;
+      };
+      current.onerror = () => {
+        setConnected(false);
+        lost = true;
+        // The browser retries by itself after a dropped connection (the server asks for 1 s), but gives up for good
+        // after an error answer (a restart behind a proxy): then open a new one, waiting longer each time.
+        if (current.readyState === CLOSED && !stopped && reopenTimer === null) {
+          reopenTimer = window.setTimeout(() => {
+            reopenTimer = null;
+            if (!stopped) open();
+          }, delay);
+          delay = Math.min(delay * 2, 30_000);
+        }
+      };
+      current.addEventListener('session', (event) => {
+        try {
+          const note = JSON.parse((event as MessageEvent<string>).data) as { session_id?: string };
+          if (note.session_id) refresh(String(note.session_id));
+        } catch {
+          // not a note this page understands
+        }
+      });
+    };
+    open();
     return () => {
-      source.close();
+      stopped = true;
+      source?.close();
+      if (reopenTimer !== null) window.clearTimeout(reopenTimer);
       setConnected(false);
       waiting.forEach((timer) => window.clearTimeout(timer));
       if (listTimer !== null) window.clearTimeout(listTimer);

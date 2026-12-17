@@ -146,6 +146,7 @@ class Redactor:
         self._lock = threading.Lock()
         self._memo: dict[str, str] = {}
         self._memo_chars = 0
+        self.generation = 0  # goes up whenever the known secrets change: anything redacted before is out of date
 
     def add(self, value: str | None) -> None:
         if value and len(value) >= 6:
@@ -153,12 +154,14 @@ class Redactor:
                 self._values.add(value)
                 self._memo.clear()  # a text checked before may hold this new secret
                 self._memo_chars = 0
+                self.generation += 1
 
     def remove(self, value: str | None) -> None:
         with self._lock:
             self._values.discard(value or "")
             self._memo.clear()
             self._memo_chars = 0
+            self.generation += 1
 
     def text_cached(self, value: str) -> str:
         """`text`, remembered for text already checked (a live session's page shows the same text on every refresh).
@@ -167,16 +170,20 @@ class Redactor:
             return value
         with self._lock:
             hit = self._memo.get(value)
+            generation = self.generation
         if hit is not None:
             return hit
         out = self.text(value)
         with self._lock:
-            if self._memo_chars + len(value) > self.MEMO_CHARS:
-                self._memo.clear()
-                self._memo_chars = 0
-            self._memo[value] = out
-            self._memo_chars += len(value)
-        return out
+            fresh = self.generation == generation
+            if fresh:
+                if self._memo_chars + len(value) > self.MEMO_CHARS:
+                    self._memo.clear()
+                    self._memo_chars = 0
+                self._memo[value] = out
+                self._memo_chars += len(value)
+        # The secrets changed meanwhile: this result may miss one. Redone (outside the lock, which `text` needs).
+        return out if fresh else self.text(value)
 
     def text(self, value: str) -> str:
         if not value:

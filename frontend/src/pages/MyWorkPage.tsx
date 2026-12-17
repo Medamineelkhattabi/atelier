@@ -1,5 +1,6 @@
 // My Work: everything the owner asked for, newest first, with plain statuses. Filters live in the
-// address bar (?status=<filter>&q=…), the project comes from the top bar.
+// address bar (?status=<filter>&q=…), the project comes from the top bar. A task one of whose steps waits for
+// the owner's approval reads (and is filtered as) "Needs your approval".
 
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -14,6 +15,7 @@ import { useToast } from '../components/toast';
 import { ProjectFilterNote, projectLabel, useProjectNames, useProjectSelection } from '../features/projects/ProjectContext';
 import { TaskItem } from '../features/work/TaskItem';
 import { filterStatuses, homeLink } from '../features/work/taskInfo';
+import { useTasksAwaitingApproval } from '../features/work/useAwaitingApproval';
 import { cx } from '../lib/cx';
 import { useDebounced, useNow } from '../lib/hooks';
 import { WORK_FILTERS, plainTaskText } from '../lib/plain';
@@ -57,6 +59,7 @@ export function MyWorkPage() {
   };
   const runs = useQuery({ queryKey: qk.runList(query), queryFn: () => listRuns(query), placeholderData: keepPreviousData });
   const agents = useQuery({ queryKey: qk.agents, queryFn: listAgents, staleTime: 60_000 });
+  const awaitingApproval = useTasksAwaitingApproval();
   const items = runs.data?.items ?? [];
   const now = useNow(1000, items.some((r) => isActive(r.status)));
   const [toDelete, setToDelete] = useState<RunSummary | null>(null);
@@ -149,6 +152,7 @@ export function MyWorkPage() {
                   run={run}
                   agents={agents.data?.items}
                   now={now}
+                  needsApproval={awaitingApproval.has(run.id)}
                   projectName={projectId ? null : run.project_id ? projectLabel(run.project_id, names) : null}
                   actions={<TaskActions run={run} onDelete={() => setToDelete(run)} />}
                 />

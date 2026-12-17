@@ -111,6 +111,15 @@ def get_session_graph(session_id: str, request: Request, identity: dict = Auth) 
     return graph
 
 
+@router.get("/claude-sessions/{session_id}/changes")
+def get_session_changes(session_id: str, request: Request, identity: dict = Auth) -> dict:
+    """Every change the session made to files, as diffs, by file."""
+    changes = platform(request).claude_sessions.changes(session_id)
+    if changes is None:
+        raise HTTPException(status_code=404, detail="no such Claude Code session")
+    return changes
+
+
 @router.get("/claude-sessions/{session_id}")
 def get_session(session_id: str, request: Request, identity: dict = Auth) -> dict:
     plat = platform(request)

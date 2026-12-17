@@ -102,7 +102,7 @@ export function ClaudeCodePage() {
 
         {sessions.isPending ? (
           <LoadingState label="Loading your sessions…" />
-        ) : sessions.isError ? (
+        ) : sessions.isError && !sessions.data ? (
           <ErrorState error={sessions.error} title="Your sessions could not be loaded." onRetry={() => void sessions.refetch()} />
         ) : first && !first.available ? (
           <Box>

@@ -74,6 +74,8 @@ export interface PositionedEdge extends GraphEdge {
   /** Point halfway along the path, for labels. */
   midX: number;
   midY: number;
+  /** Width a label centred on that point can take without running under a box. */
+  labelRoom: number;
 }
 
 export interface GraphLayout {
@@ -353,7 +355,7 @@ export function layoutGraph(graph: Pick<ExecutionGraph, 'nodes' | 'edges'>, opti
     const source = positioned.get(edge.source);
     const target = positioned.get(edge.target);
     if (!source || !target || source === target) continue;
-    edges.push({ ...edge, ...edgePath(source, target, edge.kind) });
+    edges.push({ ...edge, ...edgePath(source, target, edge.kind), labelRoom: labelRoom(source, target) });
   }
 
   // ---------------------------------------------------------------- bounds and output order
@@ -377,6 +379,13 @@ export function layoutGraph(graph: Pick<ExecutionGraph, 'nodes' | 'edges'>, opti
     width: Math.ceil(width + L.padding),
     height: Math.ceil(height + L.padding),
   };
+}
+
+/** Room for a label at the middle of an edge: the gap between its boxes when it runs to the right, one column gap
+ *  at most (further, the middle is over the column in between); one column gap for any other edge. */
+export function labelRoom(s: PositionedNode, t: PositionedNode): number {
+  const gap = t.x - (s.x + s.width);
+  return gap > 0 ? Math.min(gap, L.columnGap) : L.columnGap;
 }
 
 type Point = [number, number];

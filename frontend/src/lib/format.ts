@@ -42,15 +42,22 @@ export function formatRelative(value: string | null | undefined, now: number = D
   return formatDateTime(value);
 }
 
+const pad2 = (value: number) => value.toString().padStart(2, '0');
+
+/** "350 ms", "4.2 s", "42 s", "2m 05s", "1h 05m". Rounded to the unit shown first, then split, so a value that
+ *  rounds up to the next unit is shown in it (59.7 s is "1m 00s", never "60 s"; 119.6 s is "2m 00s"). */
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '—';
-  if (seconds < 1) return `${Math.max(0, Math.round(seconds * 1000))} ms`;
-  if (seconds < 60) return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
-  if (minutes < 60) return `${minutes}m ${rest.toString().padStart(2, '0')}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h ${(minutes % 60).toString().padStart(2, '0')}m`;
+  const value = Math.max(0, seconds);
+  const ms = Math.round(value * 1000);
+  if (ms < 1000) return `${ms} ms`;
+  const tenths = Math.round(value * 10);
+  if (tenths < 100) return `${(tenths / 10).toFixed(1)} s`;
+  const whole = Math.round(value);
+  if (whole < 60) return `${whole} s`;
+  if (whole < 3600) return `${Math.floor(whole / 60)}m ${pad2(whole % 60)}s`;
+  const minutes = Math.round(value / 60);
+  return `${Math.floor(minutes / 60)}h ${pad2(minutes % 60)}m`;
 }
 
 export function formatMs(ms: number | null | undefined): string {
@@ -70,11 +77,16 @@ export function formatNumber(value: number | null | undefined): string {
   return value.toLocaleString();
 }
 
+/** "950", "1.2k", "42k", "1.25M": rounded first, so a value that rounds up to the next unit is shown in it
+ *  (9,960 is "10k", 999,950 is "1.00M", never "1000k"). */
 export function formatTokens(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—';
   if (value < 1000) return String(value);
-  if (value < 1_000_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)}k`;
-  return `${(value / 1_000_000).toFixed(2)}M`;
+  const tenthsOfK = Math.round(value / 100);
+  if (tenthsOfK < 100) return `${(tenthsOfK / 10).toFixed(1)}k`;
+  const thousands = Math.round(value / 1000);
+  if (thousands < 1000) return `${thousands}k`;
+  return `${(Math.round(value / 10_000) / 100).toFixed(2)}M`;
 }
 
 export function formatPercent(rate: number | null | undefined): string {

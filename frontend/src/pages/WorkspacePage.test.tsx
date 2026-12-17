@@ -253,6 +253,35 @@ describe('Live Workspace: the end of a task', () => {
     await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/runs/root1/resume')).toBe(true));
   });
 
+  it('refreshes the task after "Try again" when it was opened from a step link', async () => {
+    const failed = { ...hiringGraph('waiting'), status: 'failed' as const };
+    const run = hiringRun('waiting');
+    run.run = { ...run.run, status: 'failed', error: 'boom' };
+    let graphCalls = 0;
+    const { calls } = mockFetch({
+      // The address names a step: the page caches the map under that step's id.
+      'GET /api/runs/run-d/graph': () => {
+        graphCalls += 1;
+        return { body: graphCalls === 1 ? failed : { ...hiringGraph('waiting'), status: 'running' } };
+      },
+      'GET /api/runs/root1': run,
+      'GET /api/runs/root1/events': { events: [] },
+      'GET /api/agents': AGENT_LIST,
+      'GET /api/projects': { items: [] },
+      'POST /api/runs/root1/resume': { status: 'queued' },
+    });
+    renderWithProviders(
+      <Routes>
+        <Route path="/workspace/:runId" element={<WorkspacePage />} />
+      </Routes>,
+      { route: '/workspace/run-d' },
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Try again from where it stopped' }));
+    await vi.waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.path === '/api/runs/root1/resume')).toBe(true));
+    await vi.waitFor(() => expect(graphCalls).toBe(2));
+    await vi.waitFor(() => expect(screen.queryByRole('heading', { name: /This task could not be finished/ })).not.toBeInTheDocument());
+  });
+
   it('says in plain words why a task could not be finished, with the technical message on demand', async () => {
     const graph = { ...hiringGraph('waiting'), status: 'failed' as const };
     const run = hiringRun('waiting');

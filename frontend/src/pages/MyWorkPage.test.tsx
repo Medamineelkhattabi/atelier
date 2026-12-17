@@ -11,7 +11,7 @@ function many(count: number): RunSummary[] {
   return Array.from({ length: count }, (_, i) => run(`m${i}`, `Task number ${i}`));
 }
 
-function setup(items: RunSummary[], route = '/work') {
+function setup(items: RunSummary[], route = '/work', approvals: { id: string; run_id: string; root_run_id: string }[] = []) {
   const fetch = mockFetch({
     'GET /api/projects': { items: [project('alpha', 'Alpha')] },
     'GET /api/agents': { items: AGENTS, load_errors: {} },
@@ -19,6 +19,7 @@ function setup(items: RunSummary[], route = '/work') {
       const limit = Number(call.query.limit ?? 50);
       return { body: { total: items.length, items: items.slice(0, limit) } };
     },
+    'GET /api/approvals': { items: approvals.map((a) => ({ tool: 'fs_write', args: {}, risk: 'write', status: 'pending', agent_id: 'research', ...a })) },
     'DELETE /api/runs/r1': { deleted: 'r1' },
   });
   renderWithProviders(
@@ -82,6 +83,22 @@ describe('My Work', () => {
 
     await user.type(screen.getByLabelText('Search my work'), 'tools');
     await vi.waitFor(() => expect(runCalls(calls).at(-1)?.query).toMatchObject({ q: 'tools', status: 'failed,interrupted', root_only: 'true' }));
+  });
+
+  it('says a task needs your approval when one of its steps waits for it, not only the task itself', async () => {
+    setup(
+      [
+        run('r2', 'Plan the move', { status: 'running', agent_id: 'planning', finished_at: null, duration_s: null }),
+        run('r5', 'Draft the notes', { status: 'running', finished_at: null, duration_s: null }),
+      ],
+      '/work',
+      [{ id: 'ap1', run_id: 'step-of-r2', root_run_id: 'r2' }],
+    );
+    const waiting = (await screen.findByRole('link', { name: 'Plan the move' })).closest('li')!;
+    expect(await within(waiting).findByText('Needs your approval')).toBeInTheDocument();
+    expect(within(waiting).queryByText('Working')).not.toBeInTheDocument();
+    const working = screen.getByRole('link', { name: 'Draft the notes' }).closest('li')!;
+    expect(within(working).getByText('Working')).toBeInTheDocument();
   });
 
   it('shows more on demand', async () => {

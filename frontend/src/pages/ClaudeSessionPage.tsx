@@ -1,8 +1,9 @@
 // One session of the personal coding agent (Claude Code), read-only, with its own agent name (e.g. "Nova", which the
 // owner can rename). While it works, a "Now" panel says what its agent is doing and for how long, with its last
-// actions. Two views, like the Live Workspace: Steps (what the owner typed, the agent's answers and each tool it
-// used, oldest first, grouped by request) and Detailed map (the session as a graph: requests in a row, each one's
-// actions flowing down from it). It runs outside Atelier: no approvals, no stop button; a message can be sent into
+// actions, and its to-do list. Three views: Steps (what the owner typed, the agent's answers and each action shown
+// readably — a command and its output, an edit as a diff — oldest first, grouped by request with a summary of what
+// each request did), Changes (every change to files as diffs, by file) and Detailed map (the session as a graph:
+// requests in a row, each one's actions flowing down from it). It runs outside Atelier: no approvals, no stop button; a message can be sent into
 // it from the box under the steps. While it works (or a message sent from here runs) the page refreshes (steps
 // every 3 s, map every 2 s) without moving what is on screen.
 
@@ -10,13 +11,17 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { liveInterval, useSessionStreamConnected } from '../features/claude/sessionStream';
 import { useParams } from 'react-router-dom';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { Check, CircleX, LoaderCircle, SquareTerminal } from 'lucide-react';
+import { Check, CircleX, FileDiff, LoaderCircle, SquareTerminal } from 'lucide-react';
 import { ApiError } from '../api/client';
 import { getClaudeSession, getClaudeSessionGraph } from '../api/endpoints';
 import { qk } from '../api/keys';
-import type { ClaudeSession, ClaudeSessionGraph, ClaudeSessionItem, TaskGraphNode } from '../api/types';
+import type { ClaudeSession, ClaudeSessionGraph, ClaudeSessionItem, ClaudeSessionPlan, TaskGraphNode } from '../api/types';
 import { Page } from '../components/Page';
-import { Badge, ButtonLink, CodeBlock, Disclosure, EmptyState, ErrorState, JsonBlock, LoadingState, Mono } from '../components/ui';
+import { Badge, ButtonLink, Disclosure, EmptyState, ErrorState, LoadingState, Mono } from '../components/ui';
+import { ChangesView } from '../features/claude/ChangesView';
+import { KINDS } from '../features/claude/SessionCanvas';
+import { Checklist, ToolDetail, toolKind, type ToolEntry } from '../features/claude/ToolDetail';
+import { cx } from '../lib/cx';
 import { SessionAgentName } from '../features/claude/SessionAgentName';
 import { SessionComposer, useSessionMessages } from '../features/claude/SessionComposer';
 import { LinesChanged, LiveTimer, SessionStatusBadge, SourceBadge, nowText, sessionAgent } from '../features/claude/sessionParts';
@@ -24,7 +29,7 @@ import { sessionRoles } from '../features/workspace/graphText';
 import { MapView } from '../features/workspace/MapView';
 import { ViewSwitch, type WorkspaceView } from '../features/workspace/TaskHeader';
 import { useAgentNames } from '../lib/agentName';
-import { formatDateTime, formatRelative, formatTime } from '../lib/format';
+import { formatDateTime, formatDuration, formatRelative, formatTime } from '../lib/format';
 import { useNow } from '../lib/hooks';
 import { Markdown } from '../lib/markdown';
 
@@ -33,7 +38,9 @@ export const SESSION_VIEW_STORAGE_KEY = 'pae.coding-agent.view';
 
 function initialView(): WorkspaceView {
   try {
-    if (window.localStorage.getItem(SESSION_VIEW_STORAGE_KEY) !== 'map') return 'steps';
+    const stored = window.localStorage.getItem(SESSION_VIEW_STORAGE_KEY);
+    if (stored === 'changes') return 'changes';
+    if (stored !== 'map') return 'steps';
     // Small screens show the steps first, whatever was chosen on a large one.
     return typeof window.matchMedia !== 'function' || window.matchMedia('(min-width: 1024px)').matches ? 'map' : 'steps';
   } catch {
@@ -73,11 +80,16 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
     storeView(next);
   };
   const [selected, setSelected] = useState<string | null>(null);
+  const [changesFocus, setChangesFocus] = useState<{ path: string; at: number } | null>(null);
+  const showChanges = (path: string | null) => {
+    if (path) setChangesFocus({ path, at: Date.now() });
+    changeView('changes');
+  };
   const working = query.data?.session.status === 'working' || sending;
   const graphQuery = useQuery({
     queryKey: qk.claudeSessionGraph(sessionId),
     queryFn: () => getClaudeSessionGraph(sessionId),
-    enabled: !!sessionId && view === 'map' && query.isSuccess,
+    enabled: !!sessionId && view === 'map' && !!query.data,
     refetchInterval: (q) => liveInterval(working || q.state.data?.status === 'running' ? 2_000 : false, streamLive),
   });
   const now = useNow(15_000);
@@ -89,7 +101,7 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
       </Page>
     );
   }
-  if (query.isError) {
+  if (query.isError && !query.data) {
     const notFound = query.error instanceof ApiError && query.error.status === 404;
     return (
       <Page title={names.section} back={back}>
@@ -106,7 +118,7 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
     );
   }
 
-  const { session, items, truncated, files_changed: files } = query.data;
+  const { session, items, truncated, files_changed: files, plan } = query.data;
   const map = view === 'map';
   const agent = sessionAgent(session);
   // Where the session runs: the coding agent's name when the owner chose one (never "Claude Code" here).
@@ -123,6 +135,7 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
       <div className={map ? 'space-y-4' : 'mx-auto max-w-4xl space-y-4'}>
         <div className="max-w-4xl space-y-4">
           <NowPanel session={session} items={items} agent={agent} />
+          {plan && <PlanPanel plan={plan} working={session.status === 'working'} />}
 
           <section aria-label="About this session" className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -167,25 +180,29 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
             </p>
           </section>
 
-          {files.length > 0 && (
-            <Disclosure summary={`Files changed (${files.length})`}>
-              <ul aria-label="Files changed" className="space-y-0.5 rounded-md border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
-                {files.map((file) => (
-                  <li key={file} className="break-all text-zinc-700 dark:text-zinc-300">
-                    <Mono>{file}</Mono>
-                  </li>
-                ))}
-              </ul>
-            </Disclosure>
-          )}
-
-          <ViewSwitch view={view} onChange={changeView} />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ViewSwitch view={view} onChange={changeView} views={['steps', 'changes', 'map']} />
+            {files.length > 0 && view !== 'changes' && (
+              <button
+                type="button"
+                onClick={() => showChanges(null)}
+                className="inline-flex items-center gap-1.5 rounded text-sm text-accent-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500 dark:text-accent-300"
+              >
+                <FileDiff className="h-4 w-4" aria-hidden />
+                {files.length} file{files.length === 1 ? '' : 's'} changed
+              </button>
+            )}
+          </div>
         </div>
 
         {map ? (
           <SessionMap query={graphQuery} selected={selected} onSelectedChange={setSelected} runsIn={runsIn} />
+        ) : view === 'changes' ? (
+          <div className="max-w-6xl">
+            <ChangesView sessionId={sessionId} working={working} focus={changesFocus} root={session.folder} />
+          </div>
         ) : (
-          <SessionTimeline items={items} truncated={truncated} agent={agent} />
+          <SessionTimeline items={items} truncated={truncated} agent={agent} onShowChanges={showChanges} />
         )}
 
         <div className="max-w-4xl">
@@ -196,9 +213,35 @@ function SessionScreen({ sessionId }: { sessionId: string }) {
   );
 }
 
-// ------------------------------------------------------------------ now (while it works)
+// ------------------------------------------------------------------ the to-do list
 
-type ToolEntry = Extract<ClaudeSessionItem, { kind: 'tool' }>;
+/** The session's to-do list as it stands, like Claude Code's own: open while there is work left. */
+function PlanPanel({ plan, working }: { plan: ClaudeSessionPlan; working: boolean }) {
+  const done = plan.items.filter((i) => i.status === 'completed').length;
+  const total = plan.items.length;
+  const current = plan.items.find((i) => i.status === 'in_progress');
+  const summary = (
+    <span className="flex items-center gap-2">
+      <span className="font-semibold text-zinc-900 dark:text-zinc-100">To-do list</span>
+      <span className="tabular-nums">
+        {done} of {total} done
+      </span>
+      <span aria-hidden className="h-1.5 w-20 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+        <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
+      </span>
+      {current && <span className="hidden truncate font-normal text-zinc-500 sm:inline dark:text-zinc-400">Now: {current.content}</span>}
+    </span>
+  );
+  return (
+    <section aria-label="To-do list" className="rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900">
+      <Disclosure summary={summary} defaultOpen={working && done < total}>
+        <Checklist items={plan.items} label="Steps of the to-do list" />
+      </Disclosure>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ now (while it works)
 
 /** Like Claude Code's own status line: what the session's agent is doing now, for how long, and its last 5 actions. */
 function NowPanel({ session, items, agent }: { session: ClaudeSession; items: ClaudeSessionItem[]; agent: string }) {
@@ -327,7 +370,7 @@ export function groupByRequest(items: ClaudeSessionItem[], keys: string[] = item
   items.forEach((item, index) => {
     const key = keys[index]!;
     if (item.kind === 'prompt') {
-      number += 1;
+      number = item.number ?? number + 1; // the backend's number: the same as on the map
       groups.push({ key, number, entries: [] });
     } else if (groups.length === 0) {
       groups.push({ key, number: null, entries: [] });
@@ -337,7 +380,17 @@ export function groupByRequest(items: ClaudeSessionItem[], keys: string[] = item
   return groups;
 }
 
-function SessionTimeline({ items, truncated, agent }: { items: ClaudeSessionItem[]; truncated: boolean; agent: string }) {
+function SessionTimeline({
+  items,
+  truncated,
+  agent,
+  onShowChanges,
+}: {
+  items: ClaudeSessionItem[];
+  truncated: boolean;
+  agent: string;
+  onShowChanges: (path: string) => void;
+}) {
   const listRef = useRef<HTMLOListElement>(null);
   useScrollAnchor(listRef, items);
   const groups = groupByRequest(items);
@@ -355,7 +408,7 @@ function SessionTimeline({ items, truncated, agent }: { items: ClaudeSessionItem
         <ol ref={listRef} aria-label="Session" className="space-y-6" style={{ overflowAnchor: 'none' }}>
           {groups.map((group) => (
             <li key={group.key}>
-              <RequestSection group={group} agent={agent} />
+              <RequestSection group={group} agent={agent} onShowChanges={onShowChanges} />
             </li>
           ))}
         </ol>
@@ -364,22 +417,104 @@ function SessionTimeline({ items, truncated, agent }: { items: ClaudeSessionItem
   );
 }
 
-function RequestSection({ group, agent }: { group: RequestGroup; agent: string }) {
+function RequestSection({ group, agent, onShowChanges }: { group: RequestGroup; agent: string; onShowChanges: (path: string) => void }) {
   const headingId = useId();
+  const recap = requestRecap(group.entries.map((e) => e.item));
   return (
     <section aria-labelledby={headingId}>
-      <h2 id={headingId} className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+      <h2 id={headingId} className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
         <span>{group.number === null ? 'Earlier request (its start is not shown)' : `Request ${group.number}`}</span>
         <span aria-hidden className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
       </h2>
-      <ol aria-labelledby={headingId} className="space-y-3">
+      {recap.parts.length > 0 && <RecapLine recap={recap} />}
+      <ol aria-labelledby={headingId} className="mt-2 space-y-3">
         {group.entries.map(({ item, key }) => (
           <li key={key} data-key={key}>
-            {item.kind === 'prompt' ? <PromptItem text={item.text} at={item.at} /> : item.kind === 'reply' ? <ReplyItem text={item.text} at={item.at} speaker={agent} /> : <ToolItem item={item} />}
+            {item.kind === 'prompt' ? (
+              <PromptItem text={item.text} at={item.at} />
+            ) : item.kind === 'reply' ? (
+              <ReplyItem text={item.text} at={item.at} speaker={agent} />
+            ) : item.name === 'mcp__ccd_turn__wrap_up' && typeof item.input.recap === 'string' ? (
+              <SummedUpItem item={item} speaker={agent} />
+            ) : item.name === 'mcp__ccd_session__mark_chapter' && typeof item.input.title === 'string' ? (
+              <ChapterItem title={item.input.title} />
+            ) : (
+              <ToolItem item={item} onShowChanges={onShowChanges} />
+            )}
           </li>
         ))}
       </ol>
     </section>
+  );
+}
+
+// ------------------------------------------------------------------ what a request did
+
+interface RequestRecap {
+  parts: { kind: keyof typeof KINDS; text: string }[];
+  added: number;
+  removed: number;
+  failed: number;
+  seconds: number | null;
+}
+
+function seconds(from: string | null | undefined, to: string | null | undefined): number | null {
+  if (!from || !to) return null;
+  const value = (Date.parse(to) - Date.parse(from)) / 1000;
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** What one request did, counted from its steps: files read and edited, commands, searches, helpers, how long. */
+export function requestRecap(items: ClaudeSessionItem[]): RequestRecap {
+  const tools = items.filter((i): i is ToolEntry => i.kind === 'tool');
+  const count = (kind: string) => tools.filter((t) => toolKind(t) === kind).length;
+  const edits = tools.filter((t) => toolKind(t) === 'edit' && !t.is_error);
+  const edited = new Set(edits.map((t) => String(t.input.file_path ?? t.input.notebook_path ?? '')).filter(Boolean));
+  const read = new Set(tools.filter((t) => toolKind(t) === 'read').map((t) => String(t.input.file_path ?? '')));
+  const parts: RequestRecap['parts'] = [];
+  if (read.size) parts.push({ kind: 'read', text: `Read ${plural(read.size, 'file')}` });
+  if (count('search')) parts.push({ kind: 'search', text: plural(count('search'), 'search', 'searches') });
+  if (edited.size) parts.push({ kind: 'edit', text: `Changed ${plural(edited.size, 'file')}` });
+  if (count('run')) parts.push({ kind: 'run', text: plural(count('run'), 'command') });
+  if (count('web')) parts.push({ kind: 'web', text: plural(count('web'), 'web visit') });
+  if (count('tool')) parts.push({ kind: 'tool', text: plural(count('tool'), 'connected tool use') });
+  if (count('helper')) parts.push({ kind: 'helper', text: plural(count('helper'), 'helper') });
+  const first = items[0];
+  const last = items[items.length - 1];
+  const end = last?.kind === 'tool' ? (last.finished_at ?? last.at) : last?.at;
+  return {
+    parts,
+    added: edits.reduce((sum, t) => sum + (t.added ?? 0), 0),
+    removed: edits.reduce((sum, t) => sum + (t.removed ?? 0), 0),
+    failed: tools.filter((t) => t.is_error).length,
+    seconds: first?.kind === 'prompt' ? seconds(first.at, end) : null,
+  };
+}
+
+function RecapLine({ recap }: { recap: RequestRecap }) {
+  return (
+    <p aria-label="What this request did" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+      {recap.parts.map((part) => {
+        const Icon = KINDS[part.kind].icon;
+        return (
+          <span key={part.kind} className="inline-flex items-center gap-1">
+            <span className={cx('inline-flex h-4 w-4 items-center justify-center rounded', KINDS[part.kind].tile)}>
+              <Icon className="h-3 w-3" aria-hidden />
+            </span>
+            {part.text}
+            {part.kind === 'edit' && (recap.added > 0 || recap.removed > 0) && (
+              <LinesChanged added={recap.added} removed={recap.removed} />
+            )}
+          </span>
+        );
+      })}
+      {recap.failed > 0 && <span className="text-red-700 dark:text-red-400">{plural(recap.failed, 'action')} failed</span>}
+      {recap.seconds !== null && recap.seconds >= 1 && <span>{formatDuration(recap.seconds)}</span>}
+    </p>
   );
 }
 
@@ -418,13 +553,49 @@ function ReplyItem({ text, at, speaker }: { text: string; at: string | null; spe
   );
 }
 
-/** One tool use on one line; its input and output on demand. */
-function ToolItem({ item }: { item: Extract<ClaudeSessionItem, { kind: 'tool' }> }) {
+/** The agent's own summary of what it did (the Claude app's recap at the end of a request), shown as is. */
+function SummedUpItem({ item, speaker }: { item: ToolEntry; speaker: string }) {
+  return (
+    <div className="rounded-lg border-l-4 border-lime-400 bg-lime-50/60 px-3 py-2 dark:border-lime-500 dark:bg-lime-500/10">
+      <p className="mb-0.5 flex items-center gap-2 text-xs font-semibold text-lime-900 dark:text-lime-200">
+        {speaker}'s summary <When at={item.at} />
+      </p>
+      <p className="whitespace-pre-wrap text-sm text-zinc-900 dark:text-zinc-100">{String(item.input.recap)}</p>
+      {typeof item.input.ask === 'string' && item.input.ask && <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">Asked you: {item.input.ask}</p>}
+    </div>
+  );
+}
+
+function ChapterItem({ title }: { title: string }) {
+  return (
+    <p className="flex items-center gap-2 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+      <span aria-hidden className="h-px w-4 bg-zinc-300 dark:bg-zinc-700" />
+      Chapter: {title}
+      <span aria-hidden className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
+    </p>
+  );
+}
+
+/** One action on one line (its kind, what it did, the lines it changed, how long it took); its details on demand. */
+function ToolItem({ item, onShowChanges }: { item: ToolEntry; onShowChanges: (path: string) => void }) {
+  const kind = KINDS[toolKind(item)];
+  const Icon = kind.icon;
+  const took = seconds(item.at, item.finished_at);
   return (
     <Disclosure
       summary={
         <span className="flex min-w-0 items-center gap-1.5 text-left">
+          <span className={cx('inline-flex h-5 w-5 shrink-0 items-center justify-center rounded', kind.tile)} title={kind.label}>
+            <Icon className="h-3.5 w-3.5" aria-hidden />
+            <span className="sr-only">{kind.label}: </span>
+          </span>
           <Mono className="min-w-0 break-all text-xs">{item.summary || item.name}</Mono>
+          {item.added != null && !item.is_error && (
+            <span className="shrink-0 text-xs">
+              <LinesChanged added={item.added} removed={item.removed ?? 0} />
+            </span>
+          )}
+          {took !== null && took >= 1 && <span className="shrink-0 text-xs font-normal text-zinc-500 dark:text-zinc-400">{formatDuration(took)}</span>}
           {item.is_error && (
             <span className="inline-flex shrink-0 items-center text-red-600 dark:text-red-400" title="Failed">
               <CircleX className="h-3.5 w-3.5" aria-hidden />
@@ -434,17 +605,8 @@ function ToolItem({ item }: { item: Extract<ClaudeSessionItem, { kind: 'tool' }>
         </span>
       }
     >
-      <div className="space-y-2 pl-5">
-        <div>
-          <p className="mb-1 text-xs font-medium text-zinc-500 dark:text-zinc-400">Input</p>
-          <JsonBlock value={item.input} maxHeight="max-h-64" />
-        </div>
-        <div>
-          <p className={item.is_error ? 'mb-1 text-xs font-medium text-red-700 dark:text-red-400' : 'mb-1 text-xs font-medium text-zinc-500 dark:text-zinc-400'}>
-            {item.is_error ? 'Error' : 'Output'}
-          </p>
-          {item.output ? <CodeBlock maxHeight="max-h-64">{item.output}</CodeBlock> : <p className="text-xs text-zinc-500 dark:text-zinc-400">No output.</p>}
-        </div>
+      <div className="pl-5">
+        <ToolDetail item={item} onShowChanges={onShowChanges} />
       </div>
     </Disclosure>
   );

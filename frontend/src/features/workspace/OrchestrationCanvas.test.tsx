@@ -53,6 +53,29 @@ describe('OrchestrationCanvas', () => {
     expect(container.querySelector('path[data-edge-id="e1"]')).not.toHaveAttribute('data-faint');
   });
 
+  it('cuts a long hand-off summary to the space between the boxes, with the whole of it on hover', () => {
+    const graph = workspaceGraph();
+    const summary = 'Three entry points found, all in the signup controller';
+    graph.edges = graph.edges.map((edge) => (edge.id === 'e4' ? { ...edge, label: summary } : edge));
+    const { container } = renderWithProviders(<OrchestrationCanvas graph={graph} selectedId={null} onSelect={vi.fn()} />);
+    const label = [...container.querySelectorAll('text')].find((t) => t.querySelector('title')?.textContent === summary)!;
+    expect(label).toBeDefined();
+    const shown = label.textContent!.replace(summary, '');
+    expect(shown).toBe('Three entry…');
+    const edge = layoutGraph(graph).edges.find((e) => e.id === 'e4')!;
+    expect(shown.length * 5.5).toBeLessThanOrEqual(edge.labelRoom);
+  });
+
+  it('shows an interrupted task\'s result as interrupted (it can be continued), not as a failure', () => {
+    const graph = workspaceGraph();
+    graph.nodes = graph.nodes.map((node) => (node.kind === 'result' ? ({ ...node, status: 'interrupted' } as unknown as typeof node) : node));
+    const { container } = renderWithProviders(<OrchestrationCanvas graph={graph} selectedId={null} onSelect={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Final result. Status: Interrupted' })).toBeInTheDocument();
+    const result = container.querySelector('[data-node-id="result"]') as HTMLElement;
+    expect(within(result).getByText('Interrupted')).toBeInTheDocument();
+    expect(within(result).queryByText(/Couldn't finish|Failed/)).not.toBeInTheDocument();
+  });
+
   it('groups a nested plan in a labelled sub-lane', () => {
     const { container } = renderCanvas();
     const lane = container.querySelector('[data-lane-id]') as HTMLElement;

@@ -70,6 +70,7 @@ const RESULT_STATUS: Record<string, { label: string; tone: Tone }> = {
   completed: { label: 'Done', tone: 'green' },
   failed: { label: "Couldn't finish", tone: 'red' },
   cancelled: { label: 'Stopped', tone: 'slate' },
+  interrupted: { label: 'Interrupted', tone: 'slate' }, // the platform restarted: it can be continued
 };
 
 export function nodeStatus(node: GraphNode): { label: string; tone: Tone } {
@@ -145,10 +146,10 @@ export function sessionAgentName(graph: Pick<ExecutionGraph, 'agents' | 'nodes'>
   return (graph.agents['coding-agent']?.name || fromRoot || '').trim();
 }
 
-/** The request's number ("t3" → 3), or null when the id does not say. */
+/** The request's number ("t3" → 3), or null when the id does not say (or for "t0": a request whose start is not read). */
 export function requestNumber(node: Pick<TaskGraphNode, 'task_id'>): number | null {
   const match = /^t(\d+)$/.exec(node.task_id);
-  return match ? Number(match[1]) : null;
+  return match && Number(match[1]) > 0 ? Number(match[1]) : null;
 }
 
 /** "helper:Explore" → "Explore". */

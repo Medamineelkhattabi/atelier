@@ -10,6 +10,7 @@ class FakeEventSource {
   onerror: (() => void) | null = null;
   listeners = new Map<string, (event: MessageEvent<string>) => void>();
   closed = false;
+  readyState = 0;
   constructor(url: string) {
     this.url = url;
     FakeEventSource.last = this;
@@ -61,6 +62,7 @@ describe('the real-time link to Claude Code', () => {
     expect(keys).toEqual([
       JSON.stringify(['claude-sessions', 'detail', 's1']),
       JSON.stringify(['claude-sessions', 'graph', 's1']),
+      JSON.stringify(['claude-sessions', 'changes', 's1']),
       JSON.stringify(['claude-sessions', 'messages', 's1']),
     ]);
     act(() => vi.advanceTimersByTime(300));
@@ -70,6 +72,30 @@ describe('the real-time link to Claude Code', () => {
     expect(view.getByText('not live')).toBeInTheDocument();
     view.unmount();
     expect(source.closed).toBe(true);
+  });
+
+  it('catches up after a drop and opens a new link when the browser gives up', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+    const first = FakeEventSource.last!;
+    act(() => first.onopen?.());
+    expect(invalidate).not.toHaveBeenCalled(); // the first opening has nothing to catch up
+    first.readyState = 2; // an error answer: the browser will not retry
+    act(() => first.onerror?.());
+    act(() => vi.advanceTimersByTime(1_000));
+    const second = FakeEventSource.last!;
+    expect(second).not.toBe(first);
+    act(() => second.onopen?.());
+    expect(invalidate.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey))).toEqual([JSON.stringify(['claude-sessions'])]);
+    view.unmount();
+    expect(second.closed).toBe(true);
   });
 
   it('keeps the periodic check only as a safety net while the link is up', () => {

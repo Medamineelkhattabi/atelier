@@ -365,3 +365,58 @@ async def test_adhoc_team_totals_timestamps_and_dashboard_counts(client, platfor
     window = (await client.get("/api/dashboard")).json()["window"]
     assert window["runs"] == 1  # root runs only; the two member runs are not counted twice
     assert window["input_tokens"] > 0  # but their usage is
+
+
+async def test_a_long_history_is_read_page_by_page_to_its_end(client, platform, monkeypatch):
+    from types import SimpleNamespace
+
+    from pae.api import run_routes
+
+    csrf = await owner(client)
+    script = [call("fs_list") for _ in range(4)] + [final("listed")]
+    run_id = (
+        await client.post(
+            "/api/runs",
+            headers=csrf,
+            json={"task": "list", "agent_id": "tester", "options": {"provider_options": {"script": script}}},
+        )
+    ).json()["run_id"]
+    await wait_for(platform, run_id)
+    everything = [e["id"] for e in platform.manager.bus.history(root_run_id=run_id)]
+    assert len(everything) > 7
+
+    # GET /events: bounded pages, `has_more` until the last one, nothing lost or repeated.
+    pages, after = [], 0
+    while True:
+        body = (await client.get(f"/api/runs/{run_id}/events", params={"after": after, "limit": 3})).json()
+        pages.append([e["id"] for e in body["events"]])
+        if not body["has_more"]:
+            break
+        after = pages[-1][-1]
+    assert [i for page in pages for i in page] == everything
+    assert all(len(page) <= 3 for page in pages) and len(pages) == -(-len(everything) // 3)
+    for bad in (0, -1, 5001):
+        assert (await client.get(f"/api/runs/{run_id}/events", params={"limit": bad})).status_code == 422, bad
+
+    # The live stream replays the whole history too, one page after the other, before going live.
+    monkeypatch.setattr(run_routes, "EVENTS_PAGE", 2)
+
+    async def connected() -> bool:
+        return False
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(platform=platform)), is_disconnected=connected)
+    stream = run_routes._stream(request, root_run_id=run_id, after=0)
+    replayed = []
+    async for chunk in stream:
+        if chunk.startswith(": connected"):
+            break
+        replayed.append(json.loads(chunk.split("data: ", 1)[1])["id"])
+    await stream.aclose()
+    assert replayed == everything
+
+
+async def test_the_approvals_list_has_bounds(client):
+    await owner(client)
+    for bad in (-1, 0, 501):
+        assert (await client.get("/api/approvals", params={"limit": bad})).status_code == 422, bad
+    assert (await client.get("/api/approvals", params={"limit": 1})).json() == {"items": []}

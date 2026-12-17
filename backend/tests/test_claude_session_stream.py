@@ -65,3 +65,25 @@ async def test_the_watcher_runs_only_while_a_page_listens(tmp_path):
     stream.unsubscribe(queue)
     await asyncio.wait_for(task, 1)  # nobody listens: it ends on its own
     assert task.done()
+
+
+async def test_the_pages_are_told_when_a_session_stops_working(tmp_path, monkeypatch):
+    import pae.claude_session_stream as watcher
+
+    monkeypatch.setattr(watcher, "WORKING_S", 0.3)
+    path = tmp_path / "C--work" / f"{SID}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(line("first"), encoding="utf-8")
+    stream = SessionStream(ClaudeSessions(tmp_path), poll_s=0.02, scan_s=0.05)
+    queue = stream.subscribe()
+    try:
+        note = await next_note(queue)  # nothing written for WORKING_S: it stops working
+        assert note["session_id"] == SID and note["quiet"] is True
+        await asyncio.sleep(0.2)
+        assert queue.empty()  # said once
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(line("again"))
+        assert "quiet" not in await next_note(queue)  # at work again
+        assert (await next_note(queue))["quiet"] is True  # and quiet again later
+    finally:
+        await stream.stop()

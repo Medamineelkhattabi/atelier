@@ -5,7 +5,7 @@
 import { useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, CornerUpLeft, FlaskConical, ListChecks, Map as MapIcon, Pause, Play, Radio, Wrench, WifiOff } from 'lucide-react';
+import { Ban, CornerUpLeft, FileDiff, FlaskConical, ListChecks, Map as MapIcon, Pause, Play, Radio, Wrench, WifiOff } from 'lucide-react';
 import { cancelRun, getRun, pauseRun, unpauseRun } from '../../api/endpoints';
 import { qk } from '../../api/keys';
 import type { PauseResponse } from '../../api/types';
@@ -16,11 +16,18 @@ import { isActive } from '../../lib/status';
 import { plainTaskText, workStatus, type PlainReport, type VERDICT_LABEL } from '../../lib/plain';
 import type { ConnectionState } from '../runs/useRunEvents';
 import { AgentAvatar } from './agentAvatar';
+import { invalidateTaskGraph } from './graphCache';
 import { OutcomeBadge, VerdictBadge } from './ResultParts';
 import { StatusPill } from './StepsView';
 import { progressText, type StepCounts } from './steps';
 
-export type WorkspaceView = 'steps' | 'map';
+export type WorkspaceView = 'steps' | 'map' | 'changes';
+
+const VIEWS = {
+  steps: { label: 'Steps', icon: ListChecks },
+  changes: { label: 'Changes', icon: FileDiff },
+  map: { label: 'Detailed map', icon: MapIcon },
+} as const;
 
 const PAUSE_STOP = 'Pause: no new step starts; team members already working finish what they are doing. Stop: everything stops now.';
 
@@ -49,15 +56,19 @@ export function LiveBadge({ live, connection, onReconnect }: { live: boolean; co
 }
 
 /** "Steps" | "Detailed map": the switch between the two views of a task (also used for a coding agent session). */
-export function ViewSwitch({ view, onChange }: { view: WorkspaceView; onChange: (view: WorkspaceView) => void }) {
+export function ViewSwitch({
+  view,
+  onChange,
+  views = ['steps', 'map'],
+}: {
+  view: WorkspaceView;
+  onChange: (view: WorkspaceView) => void;
+  /** The views offered, in order (a task has steps and a map; a coding agent session also has its changes). */
+  views?: readonly WorkspaceView[];
+}) {
   return (
     <div role="group" aria-label="View" className="inline-flex rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-800">
-      {(
-        [
-          { id: 'steps', label: 'Steps', icon: ListChecks },
-          { id: 'map', label: 'Detailed map', icon: MapIcon },
-        ] as const
-      ).map(({ id, label, icon: Icon }) => (
+      {views.map((id) => ({ id, ...VIEWS[id] })).map(({ id, label, icon: Icon }) => (
         <button
           key={id}
           type="button"
@@ -133,7 +144,8 @@ export function TaskHeader({
   const stop = useMutation({
     mutationFn: () => cancelRun(rootRunId),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.executionGraph(rootRunId) });
+      // Opened from a step's link, the page caches this task's map under that step's id.
+      void invalidateTaskGraph(queryClient, rootRunId);
       void queryClient.invalidateQueries({ queryKey: qk.run(rootRunId) });
       void queryClient.invalidateQueries({ queryKey: qk.executions });
       void queryClient.invalidateQueries({ queryKey: [...qk.runs, 'list'] });

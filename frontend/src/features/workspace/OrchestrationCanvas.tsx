@@ -101,6 +101,17 @@ const TONE_DOT_CLASS: Record<Tone, string> = {
   accent: 'bg-accent-500',
 };
 
+const HANDOFF_FONT_PX = 10;
+/** Average width of one character of a hand-off label, and the space kept clear on each side of it. */
+const HANDOFF_CHAR_PX = 5.5;
+const HANDOFF_MARGIN_PX = 4;
+
+/** A hand-off's summary cut to fit `room` pixels (null when not even a few characters fit). */
+export function handoffLabel(label: string, room: number): string | null {
+  const chars = Math.floor((room - 2 * HANDOFF_MARGIN_PX) / HANDOFF_CHAR_PX);
+  return chars < 4 ? null : truncateLabel(label, chars);
+}
+
 function nodeTone(node: GraphNode): Tone {
   return nodeStatus(node).tone;
 }
@@ -390,11 +401,17 @@ export function OrchestrationCanvas({ graph, selectedId, onSelect, agentNames, c
             {layout.edges
               // Short prose summaries only: a structured (JSON) hand-off stays in the tooltip and the inspector.
               .filter((edge) => edge.label && edge.kind === 'handoff' && !/^\s*[[{]/.test(edge.label))
-              .map((edge) => (
-                <text key={`${edge.id}-label`} x={edge.midX} y={edge.midY - 6} textAnchor="middle" fontSize={10} className="fill-teal-700 dark:fill-teal-300">
-                  {truncateLabel(edge.label!, 24)}
-                </text>
-              ))}
+              .map((edge) => {
+                // Cut to the space between the boxes (it would run under them); the whole summary is in its tooltip.
+                const text = handoffLabel(edge.label!, edge.labelRoom);
+                if (!text) return null;
+                return (
+                  <text key={`${edge.id}-label`} x={edge.midX} y={edge.midY - 6} textAnchor="middle" fontSize={HANDOFF_FONT_PX} className="fill-teal-700 dark:fill-teal-300">
+                    {text !== edge.label && <title>{edge.label}</title>}
+                    {text}
+                  </text>
+                );
+              })}
           </g>
           {layout.nodes.map((p) => (
             <CanvasNode

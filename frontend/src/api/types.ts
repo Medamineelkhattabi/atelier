@@ -285,6 +285,8 @@ export interface RunEvent {
 
 export interface RunEventsResponse {
   events: RunEvent[];
+  /** Another page follows, after the last event of this one. */
+  has_more?: boolean;
 }
 
 export interface ModelUsage {
@@ -828,7 +830,7 @@ export interface NodeUsage {
 
 export type TaskStatus = 'pending' | 'running' | 'waiting_approval' | 'retrying' | 'completed' | 'failed' | 'skipped' | 'cancelled';
 
-export type ResultStatus = 'pending' | 'completed' | 'failed' | 'cancelled';
+export type ResultStatus = 'pending' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 
 export interface RootGraphNode {
   id: string;
@@ -1020,18 +1022,65 @@ export interface ClaudeSessionListParams {
 }
 
 export type ClaudeSessionItem =
-  | { kind: 'prompt'; text: string; at: string | null }
+  | { kind: 'prompt'; text: string; at: string | null; /** Its request number, as on the map. */ number?: number }
   | { kind: 'reply'; text: string; at: string | null }
   | {
       kind: 'tool';
       id: string;
       name: string;
+      /** The kind of work, as on the map: read, edit, run, search, web, plan, helper, tool (connected) or other. */
+      category?: string;
       summary: string;
       input: Record<string, unknown>;
       output: string | null;
       is_error: boolean;
       at: string | null;
+      /** When its result came back; null while it runs (or when the session stopped there). */
+      finished_at?: string | null;
+      /** Lines an edit added and removed (null for any other action). */
+      added?: number | null;
+      removed?: number | null;
     };
+
+/** The session's to-do list as it stands now (what the agent wrote with its to-do tool). */
+export interface ClaudeSessionPlan {
+  items: { content: string; status: 'pending' | 'in_progress' | 'completed' }[];
+  updated_at: string | null;
+}
+
+/** One change to a file: an edit (old text → new text pairs) or a whole file written. */
+export interface ClaudeSessionEdit {
+  id: string;
+  tool: string;
+  kind: 'edit' | 'write' | 'notebook';
+  at: string | null;
+  /** The request it was made for (null: one from before the part of a long session that is read). */
+  request: { text: string; at: string | null } | null;
+  /** Made by one of the session's helpers. */
+  helper: boolean;
+  /** `all`: every occurrence of `old` was replaced. */
+  hunks: { old: string; new: string; all: boolean }[];
+  added: number;
+  removed: number;
+  /** failed: the tool refused it, nothing changed; running: no answer yet. */
+  status: 'done' | 'failed' | 'running';
+  /** A Write that made a new file. */
+  created: boolean;
+  /** Its text was cut (very long). */
+  truncated: boolean;
+  /** Its text is left out (an old change of a very large session); its counts are still right. */
+  omitted: boolean;
+}
+
+/** GET /api/claude-sessions/{id}/changes: every change the session made to files, by file, oldest first. */
+export interface ClaudeSessionChanges {
+  files: { path: string; added: number; removed: number; created: boolean; last_at: string | null; edits: ClaudeSessionEdit[] }[];
+  added: number;
+  removed: number;
+  edits: number;
+  /** true when changes from before the part of a long session that is read are not in it. */
+  truncated: boolean;
+}
 
 export interface ClaudeSessionDetail {
   session: ClaudeSession;
@@ -1041,6 +1090,8 @@ export interface ClaudeSessionDetail {
   truncated: boolean;
   /** Files the session edited or created (paths as Claude Code gave them). */
   files_changed: string[];
+  /** Its to-do list, when it made one. */
+  plan?: ClaudeSessionPlan | null;
 }
 
 /**

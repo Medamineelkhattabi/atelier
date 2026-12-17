@@ -10,6 +10,7 @@ import { Badge } from '../../components/ui';
 import { cx } from '../../lib/cx';
 import { formatDateTime, formatRelative } from '../../lib/format';
 import { VERDICT_LABEL, plainTaskText, workStatus } from '../../lib/plain';
+import { isActive } from '../../lib/status';
 import { taskDuration, taskWho } from './taskInfo';
 
 export function TaskItem({
@@ -19,6 +20,7 @@ export function TaskItem({
   now,
   actions,
   paused = false,
+  needsApproval = false,
 }: {
   run: RunSummary;
   agents: Pick<Agent, 'id' | 'name'>[] | undefined;
@@ -27,8 +29,10 @@ export function TaskItem({
   now: number;
   actions?: ReactNode;
   paused?: boolean;
+  /** One of its steps waits for the owner's approval (the task itself still says it is running). */
+  needsApproval?: boolean;
 }) {
-  const status = workStatus(run.status, { paused });
+  const status = workStatus(needsApproval && isActive(run.status) ? 'waiting_approval' : run.status, { paused });
   const text = plainTaskText(run.task) || 'Task without a description';
   const duration = taskDuration(run, now);
   const facts = [taskWho(run, agents), projectName, duration].filter(Boolean) as string[];

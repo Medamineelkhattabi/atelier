@@ -53,6 +53,18 @@ const ICON_TONE: Partial<Record<ActivityKind, string>> = {
 
 const PAGE = 60;
 
+/** Each item with a key that never changes: its event's id (and its rank among that event's items). Keys taken from
+ *  the position in the visible list would change for every row each time a new event pushes the oldest one out,
+ *  and screen readers would read the whole live region again. */
+export function keyed(items: ActivityItem[]): { key: string; item: ActivityItem }[] {
+  const seen = new Map<number, number>();
+  return items.map((item) => {
+    const rank = seen.get(item.id) ?? 0;
+    seen.set(item.id, rank + 1);
+    return { key: rank ? `${item.id}.${rank}` : String(item.id), item };
+  });
+}
+
 /** Kinds whose second line adds information the step cards do not already show. */
 const DETAIL_SHOWN: ReadonlySet<ActivityKind> = new Set<ActivityKind>([
   'retry',
@@ -84,8 +96,8 @@ export function ActivityFeed({
   const [everyAction, setEveryAction] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const listId = useId();
-  const items = useMemo(() => buildActivity(events, context), [events, context]);
-  const shown = useMemo(() => items.filter((item) => everyAction || !item.everyAction), [items, everyAction]);
+  const items = useMemo(() => keyed(buildActivity(events, context)), [events, context]);
+  const shown = useMemo(() => items.filter(({ item }) => everyAction || !item.everyAction), [items, everyAction]);
   const hidden = Math.max(0, shown.length - limit);
   const visible = hidden ? shown.slice(hidden) : shown;
 
@@ -109,8 +121,8 @@ export function ActivityFeed({
             !error && <p className="py-4 text-sm text-zinc-500 dark:text-zinc-400">{loading ? 'Loading the activity…' : 'Nothing has been recorded yet.'}</p>
           ) : (
             <ol id={listId} className="space-y-0">
-              {visible.map((item, index) => (
-                <ActivityRow key={`${item.id}-${index}`} item={item} />
+              {visible.map(({ key, item }) => (
+                <ActivityRow key={key} item={item} />
               ))}
             </ol>
           )}

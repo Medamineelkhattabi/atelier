@@ -4,6 +4,7 @@ import { api, buildUrl } from './client';
 import type {
   ClaudeSession,
   ClaudeSessionDetail,
+  ClaudeSessionChanges,
   ClaudeSessionGraph,
   ClaudeSessionList,
   ClaudeSessionListParams,
@@ -120,6 +121,8 @@ export const listClaudeSessions = (params: ClaudeSessionListParams = {}) =>
 export const getClaudeSession = (id: string) => api.get<ClaudeSessionDetail>(`/api/claude-sessions/${enc(id)}`);
 /** The session as a graph, for the detailed map (read-only). */
 export const getClaudeSessionGraph = (id: string) => api.get<ClaudeSessionGraph>(`/api/claude-sessions/${enc(id)}/graph`);
+export const getClaudeSessionChanges = (id: string) =>
+  api.get<ClaudeSessionChanges>(`/api/claude-sessions/${enc(id)}/changes`);
 /** Renames the session's agent ("" puts back the automatic name). */
 export const patchClaudeSession = (id: string, body: ClaudeSessionPatch) => api.patch<ClaudeSession>(`/api/claude-sessions/${enc(id)}`, body);
 /** The messages sent into the session from Atelier, and whether one can be sent now. */

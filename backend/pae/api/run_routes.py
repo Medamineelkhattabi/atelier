@@ -186,7 +186,13 @@ def list_runs(
     if root_only:
         query = query.where(Run.parent_run_id.is_(None))
     if status:
-        query = query.where(Run.status.in_(status.split(",")))
+        statuses = status.split(",")
+        matches = Run.status.in_(statuses)
+        if "waiting_approval" in statuses:
+            # A task whose step (not the task itself) waits for the owner needs the owner's approval too.
+            waiting = select(Approval.root_run_id).where(Approval.status == "pending")
+            matches = or_(matches, Run.id.in_(waiting) & Run.status.in_(ACTIVE))
+        query = query.where(matches)
     if agent_id:
         query = query.where(Run.agent_id == agent_id)
     if kind:
@@ -265,20 +271,34 @@ def get_run(run_id: str, request: Request, identity: dict = Auth) -> dict:
         }
 
 
+#: Events per answer of GET /events and per database read of a stream's replay: a long task's history is read
+#: page after page (`after` = the last id received, while `has_more`), never cut and never in one unbounded answer.
+EVENTS_PAGE = 1000
+EVENTS_PAGE_MAX = 5000
+
+
 @router.get("/runs/{run_id}/events")
-def run_events(run_id: str, request: Request, identity: dict = Auth, after: int = 0, tree: bool = True) -> dict:
+def run_events(
+    run_id: str,
+    request: Request,
+    identity: dict = Auth,
+    after: int = 0,
+    tree: bool = True,
+    limit: int = Query(EVENTS_PAGE, ge=1, le=EVENTS_PAGE_MAX),
+) -> dict:
     plat = platform(request)
     with plat.db.session() as session:
         run = session.get(Run, run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="run not found")
         root = run.root_run_id
+    # One more than asked tells whether another page follows.
     events = (
-        plat.manager.bus.history(root_run_id=root, after_id=after)
+        plat.manager.bus.history(root_run_id=root, after_id=after, limit=limit + 1)
         if tree
-        else plat.manager.bus.history(run_id=run_id, after_id=after)
+        else plat.manager.bus.history(run_id=run_id, after_id=after, limit=limit + 1)
     )
-    return {"events": events}
+    return {"events": events[:limit], "has_more": len(events) > limit}
 
 
 def _sse(event: dict) -> str:
@@ -291,9 +311,16 @@ async def _stream(request: Request, *, root_run_id: str | None, after: int):
     try:
         last = after
         if root_run_id:
-            for event in bus.history(root_run_id=root_run_id, after_id=after):
-                last = event["id"]
-                yield _sse(event)
+            # The whole history, page by page, then live: a long task is replayed to its end, with no gap.
+            while True:
+                page = bus.history(root_run_id=root_run_id, after_id=last, limit=EVENTS_PAGE)
+                for event in page:
+                    last = event["id"]
+                    yield _sse(event)
+                if len(page) < EVENTS_PAGE:
+                    break
+                if await request.is_disconnected():
+                    return
         yield ": connected\n\n"
         while True:
             if await request.is_disconnected():
@@ -402,7 +429,7 @@ def list_approvals(
     identity: dict = Auth,
     status: str = "pending",
     project_id: str | None = None,
-    limit: int = Query(100, le=500),
+    limit: int = Query(100, ge=1, le=500),
 ) -> dict:
     plat = platform(request)
     with plat.db.session() as session:

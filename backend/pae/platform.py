@@ -69,7 +69,11 @@ class Platform:
         self.manager.projects = self.projects
         self.mcp = MCPHub(self.settings, self.tools, self.secrets, self.redactor)
         # The owner's own Claude Code sessions, read-only (pae.claude_sessions).
-        self.claude_sessions = ClaudeSessions(config.claude_sessions_dir, redact=self.redactor.text_cached)
+        self.claude_sessions = ClaudeSessions(
+            config.claude_sessions_dir,
+            redact=self.redactor.text_cached,
+            redaction=lambda: self.redactor.generation,
+        )
         # Messages the owner sends from Atelier into those sessions (pae.claude_session_send).
         self.session_messages = SessionMessages(self.claude_sessions, redact=self.redactor.text)
         # Real-time: a note to open pages the moment a session file changes (pae.claude_session_stream).

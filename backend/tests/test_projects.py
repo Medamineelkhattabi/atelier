@@ -99,6 +99,46 @@ async def test_project_lifecycle(client, csrf, platform):
     assert (await client.get("/api/projects/recruitment-pipeline-2")).status_code == 404
 
 
+async def test_the_project_list_costs_the_same_whatever_the_number_of_projects(client, csrf, platform, monkeypatch):
+    from sqlalchemy import event
+
+    import pae.projects as projects
+
+    for name in ("Alpha", "Beta", "Gamma"):
+        await create(client, csrf, name)
+    run_id = await platform.manager.submit(
+        task="x", agent_id="tester", project_id="beta", options={"provider_options": {"script": [final()]}}
+    )
+    await wait_for(platform, run_id)
+
+    statements: list[str] = []
+
+    def count(_conn, _cursor, statement, *_args) -> None:
+        statements.append(statement)
+
+    event.listen(platform.db.engine, "before_cursor_execute", count)
+    try:
+        listed = {p["id"]: p for p in platform.projects.list()}
+    finally:
+        event.remove(platform.db.engine, "before_cursor_execute", count)
+    assert len(statements) <= 3, "the projects, then the stats of all of them together"
+    assert listed["beta"]["stats"]["runs"] == 1 and listed["beta"]["stats"]["active"] == 0
+    assert listed["beta"]["stats"]["last_run_at"]
+    assert listed["alpha"]["stats"] == {"runs": 0, "active": 0, "last_run_at": None}
+    assert platform.projects.get("beta")["stats"] == listed["beta"]["stats"]
+
+    # A folder read moments ago is not read again on every refresh of the list.
+    scans: list[str] = []
+    real = projects.direct_member
+    monkeypatch.setattr(projects, "direct_member", lambda folder: scans.append(folder) or real(folder))
+    platform.projects.list()
+    platform.projects.list()
+    assert scans == []
+    monkeypatch.setattr(projects, "FOLDER_FACTS_TTL_S", 0)
+    platform.projects.list()
+    assert len(scans) == 3
+
+
 async def test_project_workspaces_never_overlap_and_stay_inside_the_roots(client, csrf, platform, tmp_path):
     alpha = await create(client, csrf, "Alpha")
     inside = Path(alpha["workspace"]) / "sub"

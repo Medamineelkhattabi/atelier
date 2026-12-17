@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes, useLocation } from 'react-router-dom';
-import type { ClaudeSessionDetail, ClaudeSessionGraph, ClaudeSessionItem, SentMessage, SentMessageList } from '../api/types';
+import type { ClaudeSessionChanges, ClaudeSessionDetail, ClaudeSessionGraph, ClaudeSessionItem, SentMessage, SentMessageList } from '../api/types';
 import { AppRoutes } from '../App';
 import { modeLine, modeWords } from '../features/claude/SessionComposer';
 import { claudeSession, sessionGraph } from '../features/claude/testFixtures';
@@ -57,8 +57,45 @@ function detail(extra: Partial<ClaudeSessionDetail> = {}): ClaudeSessionDetail {
   };
 }
 
+const changes: ClaudeSessionChanges = {
+  files: [
+    {
+      path: 'backend/app.py',
+      added: 1,
+      removed: 1,
+      created: false,
+      last_at: '2026-12-16T09:01:00+00:00',
+      edits: [
+        {
+          id: 't1',
+          tool: 'Edit',
+          kind: 'edit',
+          at: '2026-12-16T09:01:00+00:00',
+          request: { text: 'Fix the login bug please', at: '2026-12-16T09:00:00+00:00' },
+          helper: false,
+          hunks: [{ old: 'keep\nold line', new: 'keep\nnew line', all: false }],
+          added: 1,
+          removed: 1,
+          status: 'done',
+          created: false,
+          truncated: false,
+          omitted: false,
+        },
+      ],
+    },
+  ],
+  added: 1,
+  removed: 1,
+  edits: 1,
+  truncated: false,
+};
+
 function setup(body: ClaudeSessionDetail | { status: number; body: unknown } = detail(), graph: ClaudeSessionGraph = sessionGraph()) {
-  const fetch = mockFetch({ 'GET /api/claude-sessions/s1': body, 'GET /api/claude-sessions/s1/graph': graph });
+  const fetch = mockFetch({
+    'GET /api/claude-sessions/s1': body,
+    'GET /api/claude-sessions/s1/graph': graph,
+    'GET /api/claude-sessions/s1/changes': changes,
+  });
   renderWithProviders(
     <Routes>
       <Route path="/coding-agent/:sessionId" element={<ClaudeSessionPage />} />
@@ -124,31 +161,90 @@ describe('A session of the personal coding agent', () => {
     expect(within(rows[3]!).getByText('tests pass').tagName).toBe('STRONG');
     expect(within(rows[3]!).queryByText(/\*\*/)).not.toBeInTheDocument();
 
-    const edit = within(rows[1]!).getByRole('button', { name: 'Edit backend/app.py' });
+    const edit = within(rows[1]!).getByRole('button', { name: 'Edit: Edit backend/app.py' });
     expect(edit).toHaveAttribute('aria-expanded', 'false');
     expect(within(rows[1]!).queryByText('failed')).not.toBeInTheDocument();
-    const failed = within(rows[2]!).getByRole('button', { name: 'Run npm test failed' });
+    const failed = within(rows[2]!).getByRole('button', { name: 'Command: Run npm test failed' });
     expect(within(rows[2]!).getByTitle('Failed')).toBeInTheDocument();
-    expect(screen.queryByText('The file was updated')).not.toBeInTheDocument();
 
+    // An edit opens as a diff, its raw data one click away.
     await userEvent.click(edit);
     expect(edit).toHaveAttribute('aria-expanded', 'true');
-    expect(within(rows[1]!).getByText(/"file_path": "backend\/app.py"/)).toBeInTheDocument();
-    expect(within(rows[1]!).getByText('Output')).toBeInTheDocument();
-    expect(within(rows[1]!).getByText('The file was updated')).toBeInTheDocument();
+    const diff = within(rows[1]!).getByRole('group', { name: 'Change in backend/app.py' });
+    expect(diff.querySelector('del')).toHaveTextContent('a');
+    expect(diff.querySelector('ins')).toHaveTextContent('b');
+    expect(within(rows[1]!).getByRole('button', { name: 'Raw data' })).toBeInTheDocument();
 
+    // A command opens like a terminal: the command, then what it printed.
     await userEvent.click(failed);
+    expect(within(rows[2]!).getByText('npm test')).toBeInTheDocument();
     expect(within(rows[2]!).getByText('Error')).toBeInTheDocument();
     expect(within(rows[2]!).getByText('1 test failed')).toBeInTheDocument();
   });
 
-  it('lists the files changed on demand', async () => {
+  it('sums up what each request did', async () => {
     setup();
-    const toggle = await screen.findByRole('button', { name: 'Files changed (2)' });
-    expect(screen.queryByRole('list', { name: 'Files changed' })).not.toBeInTheDocument();
-    await userEvent.click(toggle);
-    const files = screen.getByRole('list', { name: 'Files changed' });
-    expect(within(files).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['backend/app.py', 'backend/tests/test_app.py']);
+    const recap = await screen.findByLabelText('What this request did');
+    expect(recap).toHaveTextContent('Changed 1 file');
+    expect(recap).toHaveTextContent('1 command');
+    expect(recap).toHaveTextContent('1 action failed');
+    expect(recap).toHaveTextContent('5m 00s');
+  });
+
+  it('shows every change to files as diffs in the Changes view', async () => {
+    setup();
+    await userEvent.click(await screen.findByRole('button', { name: '2 files changed' }));
+    expect(screen.getByRole('button', { name: 'Changes' })).toHaveAttribute('aria-pressed', 'true');
+    const file = await screen.findByRole('region', { name: 'backend/app.py' });
+    expect(within(file).getByText('For your request: “Fix the login bug please”')).toBeInTheDocument();
+    const diff = within(file).getByRole('group', { name: 'Change in backend/app.py' });
+    expect(diff.querySelector('del')).toHaveTextContent('old line');
+    expect(diff.querySelector('ins')).toHaveTextContent('new line');
+  });
+
+  it('opens all the changes to a file from one of its edits', async () => {
+    setup();
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit: Edit backend/app.py' }));
+    await userEvent.click(screen.getByRole('button', { name: 'All changes to this file' }));
+    expect(screen.getByRole('button', { name: 'Changes' })).toHaveAttribute('aria-pressed', 'true');
+    const file = await screen.findByRole('region', { name: 'backend/app.py' });
+    expect(within(file).getByRole('button', { expanded: true })).toBeInTheDocument();
+  });
+
+  it("shows the session's to-do list and its progress", async () => {
+    setup(
+      detail({
+        plan: {
+          items: [
+            { content: 'Read the code', status: 'completed' },
+            { content: 'Fix the bug', status: 'in_progress' },
+            { content: 'Run the tests', status: 'pending' },
+          ],
+          updated_at: null,
+        },
+      }),
+    );
+    const plan = await screen.findByRole('region', { name: 'To-do list' });
+    expect(within(plan).getByText('1 of 3 done')).toBeInTheDocument();
+    const steps = within(plan).getByRole('list', { name: 'Steps of the to-do list' }); // open: the session works
+    expect(within(steps).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Read the code (done)',
+      'Fix the bug (in progress)',
+      'Run the tests (to do)',
+    ]);
+  });
+
+  it("shows the agent's own summary of a request as text", async () => {
+    setup(
+      detail({
+        items: [
+          { kind: 'prompt', text: 'Ship it', at: null },
+          tool('w1', 'Summed up: Shipped.', { name: 'mcp__ccd_turn__wrap_up', input: { recap: 'Shipped the fix; tests pass.' } }),
+        ],
+      }),
+    );
+    expect(await screen.findByText('Shipped the fix; tests pass.')).toBeInTheDocument();
+    expect(screen.getByText("Nova's summary")).toBeInTheDocument();
   });
 
   it('says when the earliest steps of a long session are left out, and hides an empty file list', async () => {
@@ -182,7 +278,7 @@ describe('A session of the personal coding agent', () => {
     const second = within(timeline).getByRole('list', { name: 'Request 2' });
     expect(within(first).getAllByRole('listitem')).toHaveLength(3);
     expect(within(first).getByText('Find why the login fails')).toBeInTheDocument();
-    expect(within(first).getByRole('button', { name: 'Read app/login.py' })).toBeInTheDocument();
+    expect(within(first).getByRole('button', { name: 'Read: Read app/login.py' })).toBeInTheDocument();
     expect(within(first).getByText('The token check uses the wrong clock.')).toBeInTheDocument();
     expect(within(second).getAllByRole('listitem')).toHaveLength(3);
     expect(within(second).getByText('Fix it')).toBeInTheDocument();

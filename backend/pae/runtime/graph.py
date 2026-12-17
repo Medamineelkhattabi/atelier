@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from collections import Counter
 
+from sqlalchemy import func, or_
+
 from pae.db import Approval, Run, RunEvent
 
 TERMINAL_TASK = {"completed", "failed", "skipped", "cancelled"}
@@ -24,6 +26,11 @@ LIVE_TASK = {"running", "retrying", "waiting_approval"}
 #: A run's last word. A plan runs inside the run that made it, so once that run has
 #: ended, none of the plan's steps is still at work, even if the run starts again later.
 RUN_ENDED = {"run.completed", "run.failed", "run.cancelled", "run.interrupted"}
+#: The events the graph is built from (with every "task.*" event). The others (model turns, messages,
+#: tool inputs and outputs) can be large and say nothing about the graph: they are not loaded.
+GRAPH_EVENTS = (*sorted(RUN_ENDED), "plan.created", "handoff")
+#: Ended tool calls: only their tool name is read, to count the tools each run used.
+TOOL_ENDED = ("tool.completed", "tool.failed")
 
 
 def _iso(value) -> str | None:
@@ -61,7 +68,14 @@ def build_graph(session, root_run_id: str, agents: dict[str, dict], paused: bool
     if root is None:
         raise KeyError(root_run_id)
     runs = {r.id: r for r in session.query(Run).filter(Run.root_run_id == root_run_id)}
-    events = session.query(RunEvent).filter(RunEvent.root_run_id == root_run_id).order_by(RunEvent.id).all()
+    of_tree = RunEvent.root_run_id == root_run_id
+    events = (
+        session.query(RunEvent.id, RunEvent.run_id, RunEvent.type, RunEvent.ts, RunEvent.data)
+        .filter(of_tree, or_(RunEvent.type.in_(GRAPH_EVENTS), RunEvent.type.like("task.%")))
+        .order_by(RunEvent.id)
+        .all()
+    )
+    last_event_id = session.query(func.max(RunEvent.id)).filter(of_tree).scalar() or 0
     approvals = session.query(Approval).filter(Approval.root_run_id == root_run_id).order_by(Approval.created_at).all()
 
     root_id = f"run:{root.id}"
@@ -69,6 +83,9 @@ def build_graph(session, root_run_id: str, agents: dict[str, dict], paused: bool
     edges: dict[str, dict] = {}
     run_to_node: dict[str, str] = {root.id: root_id}
     tools_by_run: dict[str, Counter] = {}
+    tool_name = RunEvent.data["tool"].as_string()
+    for run_id, tool in session.query(RunEvent.run_id, tool_name).filter(of_tree, RunEvent.type.in_(TOOL_ENDED)):
+        tools_by_run.setdefault(run_id, Counter())[tool or "?"] += 1
 
     nodes[root_id] = {
         "id": root_id,
@@ -105,8 +122,6 @@ def build_graph(session, root_run_id: str, agents: dict[str, dict], paused: bool
 
     for event in events:
         data = event.data or {}
-        if event.type == "tool.completed" or event.type == "tool.failed":
-            tools_by_run.setdefault(event.run_id, Counter())[data.get("tool", "?")] += 1
         if event.type in RUN_ENDED:
             owner = run_to_node.get(event.run_id)
             orphaned.update(
@@ -203,11 +218,13 @@ def build_graph(session, root_run_id: str, agents: dict[str, dict], paused: bool
         elif node["status"] in LIVE_TASK and (over or node["id"] in orphaned):
             node["status"] = "cancelled"
         usage = [_usage(runs.get(rid)) for rid in node["run_ids"]]
+        # While an attempt has not finished, the duration is not known yet (not 0): the page counts the time so far.
+        unfinished = any((r := runs.get(rid)) is not None and r.finished_at is None for rid in node["run_ids"])
         node["usage"] = {
             "input_tokens": sum(u["input_tokens"] for u in usage),
             "output_tokens": sum(u["output_tokens"] for u in usage),
             "cost_usd": round(sum(u["cost_usd"] for u in usage), 6),
-            "duration_s": round(sum(u["duration_s"] or 0 for u in usage), 2) if usage else None,
+            "duration_s": round(sum(u["duration_s"] or 0 for u in usage), 2) if usage and not unfinished else None,
             "steps": sum(u["steps"] for u in usage),
             "tool_calls": sum(u["tool_calls"] for u in usage),
         }
@@ -237,13 +254,14 @@ def build_graph(session, root_run_id: str, agents: dict[str, dict], paused: bool
         if approval.status == "pending" and nodes[attached]["kind"] == "task":
             nodes[attached]["pending_approvals"] += 1
 
-    # Final result, fed by the root and by the top-level tasks nobody else depends on.
+    # Final result, fed by the root and by the top-level tasks nobody else depends on. An interrupted task did not
+    # fail: it can be continued, so its result says "interrupted", as the task does.
     result_id = f"result:{root.id}"
     result_status = {
         "completed": "completed",
         "failed": "failed",
         "cancelled": "cancelled",
-        "interrupted": "failed",
+        "interrupted": "interrupted",
     }.get(root.status, "pending")
     nodes[result_id] = {
         "id": result_id,
@@ -272,7 +290,7 @@ def build_graph(session, root_run_id: str, agents: dict[str, dict], paused: bool
         "status": root.status,
         "paused": paused,
         "title": root.task,
-        "last_event_id": events[-1].id if events else 0,
+        "last_event_id": last_event_id,
         "agents": {a: agents.get(a, {"name": a, "responsibility": ""}) for a in used_agents},
         "nodes": list(nodes.values()),
         "edges": list(edges.values()),

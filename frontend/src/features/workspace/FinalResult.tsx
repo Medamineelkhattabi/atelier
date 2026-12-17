@@ -12,6 +12,7 @@ import type { JsonValue, RunDetail } from '../../api/types';
 import { Button, ButtonLink, Card, CardBody, CardHeader, CopyButton, Disclosure, ErrorState, Textarea } from '../../components/ui';
 import { useToast } from '../../components/toast';
 import { changeFactsOf, findingsOf, memberName, plainTaskText, readReport, verdictOf, type PlainReport } from '../../lib/plain';
+import { invalidateTaskGraph } from './graphCache';
 import { ChangeFactsLines, FindingList, FullReport, IssueList, OutcomeBadge, Prose, VerdictBadge } from './ResultParts';
 import { plainError, type Names } from './steps';
 
@@ -116,7 +117,8 @@ export function TaskEnded({ run, names, projectId }: { run: RunDetail; names: Na
   const resume = useMutation({
     mutationFn: () => resumeRun(run.id),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.executionGraph(run.id) });
+      // The page may show this task from one of its steps' links: its map is cached under that step's id.
+      void invalidateTaskGraph(queryClient, run.root_run_id || run.id);
       void queryClient.invalidateQueries({ queryKey: qk.run(run.id) });
       void queryClient.invalidateQueries({ queryKey: [...qk.runs, 'list'] });
       notify('Continuing from where it stopped');

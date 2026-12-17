@@ -103,7 +103,8 @@ class SessionMessages:
             return "Your previous message is still running in this session."
         if summary.status == "working":
             return "This session is working right now. Send your message when it is idle."
-        if sum(1 for jobs in self.jobs.values() for job in jobs if job["status"] == "running") >= MAX_RUNNING:
+        running = sum(1 for jobs in list(self.jobs.values()) for job in list(jobs) if job["status"] == "running")
+        if running >= MAX_RUNNING:
             return f"{MAX_RUNNING} messages are already running in other sessions."
         if not summary.folder or not Path(summary.folder).is_dir():
             return "This session's folder no longer exists on this PC."

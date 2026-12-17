@@ -203,6 +203,9 @@ async def test_the_sessions_route_files_them_under_atelier_projects(config, tmp_
             graph = (await client.get(f"/api/claude-sessions/{SID}/graph")).json()
             assert graph["project_id"] == "shop" and graph["nodes"][0]["kind"] == "root"
             assert (await client.get("/api/claude-sessions/ffffffff-0000/graph")).status_code == 404
+            changes = (await client.get(f"/api/claude-sessions/{SID}/changes")).json()
+            assert [f["path"] for f in changes["files"]] == ["app/login.py"]
+            assert (await client.get("/api/claude-sessions/ffffffff-0000/changes")).status_code == 404
     finally:
         await plat.stop()
 
@@ -361,3 +364,206 @@ def test_redaction_is_remembered_but_never_misses_a_new_secret():
     assert redactor.text_cached("the key is supersecret-123") == f"the key is {REDACTED}"
     redactor.remove("supersecret-123")
     assert redactor.text_cached("the key is supersecret-123") == "the key is supersecret-123"
+
+
+def change_lines() -> list[dict]:
+    def at(second: int) -> str:
+        return f"2026-12-16T10:{second // 60:02d}:{second % 60:02d}.000Z"
+
+    def use(tool_id, name, args, second):
+        return entry("assistant", [{"type": "tool_use", "id": tool_id, "name": name, "input": args}], at=at(second))
+
+    def result(tool_id, text, second, error=False):
+        block = {"type": "tool_result", "tool_use_id": tool_id, "content": text, "is_error": error}
+        return entry("user", [block], at=at(second))
+
+    hello = "def hello():\n    return 'hi'\n"
+    greet = "    name = 'you'\n    return f'hi {name}'"
+    multi = [
+        {"old_string": "a\nb", "new_string": "a\nc"},
+        {"old_string": "z", "new_string": "z\nw", "replace_all": True},
+    ]
+    return [
+        entry("user", "Add a greeting", origin={"kind": "human"}, at=at(0)),
+        use("w1", "Write", {"file_path": "app/hello.py", "content": hello}, 1),
+        result("w1", "File created successfully at: app/hello.py", 2),
+        entry("user", "Say hello to the user, key sk-secret-value", origin={"kind": "human"}, at=at(60)),
+        use("e1", "Edit", {"file_path": "app/hello.py", "old_string": "    return 'hi'", "new_string": greet}, 61),
+        result("e1", "The file app/hello.py has been updated.", 62),
+        use("e2", "Edit", {"file_path": "app/hello.py", "old_string": "missing", "new_string": "x"}, 63),
+        result("e2", "String to replace not found", 64, error=True),
+        use("m1", "MultiEdit", {"file_path": "app/main.py", "edits": multi}, 65),
+    ]
+
+
+def test_a_sessions_changes_are_diffs_by_file(tmp_path):
+    write_session(tmp_path, change_lines())
+    changes = cs.ClaudeSessions(tmp_path, redact=lambda text: text.replace("sk-secret-value", "[REDACTED]")).changes(
+        SID
+    )
+    hello, main = changes["files"]
+    assert hello["path"] == "app/hello.py" and hello["created"] is True
+    written, edited, refused = hello["edits"]
+    assert written["kind"] == "write" and written["added"] == 2 and written["removed"] == 0
+    assert written["request"] == {"text": "Add a greeting", "at": "2026-12-16T10:00:00.000Z"}
+    assert edited["hunks"] == [
+        {"old": "    return 'hi'", "new": "    name = 'you'\n    return f'hi {name}'", "all": False}
+    ]
+    assert (edited["added"], edited["removed"], edited["status"]) == (2, 1, "done")
+    assert edited["request"]["text"] == "Say hello to the user, key [REDACTED]"  # redacted like everything shown
+    assert refused["status"] == "failed"  # a refused edit changed nothing: it is shown, not counted
+    assert (hello["added"], hello["removed"]) == (4, 1)
+    assert main["created"] is False and main["edits"][0]["status"] == "running"  # no result yet
+    assert [h["all"] for h in main["edits"][0]["hunks"]] == [False, True]
+    assert (main["added"], main["removed"]) == (2, 1)
+    assert (changes["added"], changes["removed"], changes["edits"]) == (6, 2, 4)
+
+
+def test_very_large_changes_keep_their_counts_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "CHANGES_BUDGET", 60)
+    write_session(tmp_path, change_lines())
+    files = cs.ClaudeSessions(tmp_path).changes(SID)["files"]
+    edits = [e for f in files for e in f["edits"]]
+    assert edits[0]["omitted"] is True and edits[0]["hunks"] == [] and edits[0]["added"] == 2  # the oldest, counted
+    assert edits[-1]["omitted"] is False and edits[-1]["hunks"]  # the newest keep their text
+
+
+def test_each_step_says_its_kind_its_end_and_the_lines_it_changed(tmp_path):
+    write_session(tmp_path, change_lines())
+    tools = [i for i in cs.ClaudeSessions(tmp_path).detail(SID)["items"] if i["kind"] == "tool"]
+    assert [(i["category"], i["added"], i["removed"]) for i in tools] == [
+        ("edit", 2, 0), ("edit", 2, 1), ("edit", 1, 1), ("edit", 2, 1)
+    ]  # fmt: skip
+    assert tools[0]["finished_at"] == "2026-12-16T10:00:02.000Z" and tools[-1]["finished_at"] is None
+
+
+def test_the_to_do_list_is_replayed_to_where_it_stands():
+    def plan(args, at="2026-12-16T10:00:00.000Z"):
+        return entry(
+            "assistant", [{"type": "tool_use", "id": at, "name": "mcp__ccd_turn__update_plan", "input": args}], at=at
+        )
+
+    steps = [{"content": "Read", "status": "in_progress"}, {"content": "Fix", "status": "pending"},
+             {"content": "Test", "status": "pending"}]  # fmt: skip
+    entries = [
+        plan({"items": steps}),
+        plan({"advance": True}),
+        plan({"done": [2], "start": 3}, "2026-12-16T10:09:00.000Z"),
+    ]
+    shown = cs.current_plan(entries, lambda text: text)
+    assert [i["status"] for i in shown["items"]] == ["completed", "completed", "in_progress"]
+    assert shown["updated_at"] == "2026-12-16T10:09:00.000Z"
+    todo = entry("assistant", [{"type": "tool_use", "id": "x", "name": "TodoWrite",
+                               "input": {"todos": [{"content": "Ship", "status": "completed"}]}}])  # fmt: skip
+    assert cs.current_plan([*entries, todo], lambda text: text)["items"] == [{"content": "Ship", "status": "completed"}]
+    assert cs.current_plan([plan({"advance": True})], lambda text: text) is None  # nothing to advance yet
+
+
+def test_the_apps_own_tools_are_said_plainly():
+    assert cs.tool_summary("mcp__ccd_turn__update_plan", {"items": []}) == "Updated the to-do list"
+    assert (
+        cs.tool_summary("mcp__ccd_turn__wrap_up", {"recap": "Fixed the login.\nMore."}) == "Summed up: Fixed the login."
+    )
+    assert cs.tool_summary("PowerShell", {"command": "Get-ChildItem\n"}) == "Ran Get-ChildItem"
+    assert cs.tool_summary("AskUserQuestion", {"questions": [{"question": "Which one?"}]}) == "Asked you: Which one?"
+    assert cs.category("mcp__ccd_turn__update_plan") == "plan" and cs.category("mcp__other__x") == "tool"
+
+
+def test_tool_inputs_are_redacted_value_by_value_and_never_break_the_page(tmp_path):
+    from pae.security import REDACTED, Redactor
+
+    redactor = Redactor()
+    redactor.add('quote"secret-1')
+    lines = [
+        entry("user", "Call the API", origin={"kind": "human"}),
+        entry("assistant", [{"type": "tool_use", "id": "b1", "name": "Bash",
+                             "input": {"command": 'curl -d "password=hunter22" -H "X-Api-Key: abcdef" x'}}]),
+        entry("assistant", [{"type": "tool_use", "id": "b2", "name": "mcp__api__call",
+                             "input": {"password": "hunter2hunter2", "body": 'key quote"secret-1 here', "n": 123456}}]),
+    ]  # fmt: skip
+    write_session(tmp_path, lines)
+    tools = [i for i in cs.ClaudeSessions(tmp_path, redact=redactor.text).detail(SID)["items"] if i["kind"] == "tool"]
+    assert "hunter22" not in json.dumps(tools[0]["input"])  # no 500: the input is redacted, not its JSON text
+    assert tools[1]["input"]["password"] == REDACTED and tools[1]["input"]["body"] == f"key {REDACTED} here"
+    assert tools[1]["input"]["n"] == 123456
+
+
+def test_a_secret_learned_later_is_hidden_on_pages_already_built(tmp_path):
+    from pae.security import REDACTED, Redactor
+
+    redactor = Redactor()
+    write_session(tmp_path, [entry("user", "Deploy with key abcdef-123456", origin={"kind": "human"})])
+    sessions = cs.ClaudeSessions(tmp_path, redact=redactor.text_cached, redaction=lambda: redactor.generation)
+    assert "abcdef-123456" in sessions.detail(SID)["items"][0]["text"]
+    redactor.add("abcdef-123456")
+    assert sessions.detail(SID)["items"][0]["text"] == f"Deploy with key {REDACTED}"
+    assert REDACTED in sessions.summary(sessions.find(SID)).title
+
+
+def test_the_redaction_memo_never_keeps_a_result_made_before_a_new_secret():
+    from pae.security import REDACTED, Redactor
+
+    redactor = Redactor()
+    plain_text = redactor.text
+
+    def text_while_a_secret_arrives(value):
+        out = plain_text(value)
+        redactor.add("arrived-secret")  # another request stores a secret in the middle
+        return out
+
+    redactor.text = text_while_a_secret_arrives
+    assert redactor.text_cached("has arrived-secret") == f"has {REDACTED}"
+
+
+def test_a_session_waiting_on_an_action_stays_at_work(tmp_path):
+    path = write_session(tmp_path, [
+        entry("user", "Run the long build", origin={"kind": "human"}),
+        entry("assistant", [{"type": "tool_use", "id": "l1", "name": "Bash", "input": {"command": "make all"}}]),
+    ])  # fmt: skip
+    five_minutes_ago = time.time() - 300
+    os.utime(path, (five_minutes_ago, five_minutes_ago))
+    sessions = cs.ClaudeSessions(tmp_path)
+    assert sessions.summary(path).status == "working"  # nothing written for 5 minutes, but the command still runs
+    long_ago = time.time() - cs.WAITING_S - 60
+    os.utime(path, (long_ago, long_ago))
+    assert sessions.summary(path).status == "idle"  # most likely closed in the middle
+
+
+def test_a_session_belongs_to_the_folder_its_file_is_named_after(tmp_path):
+    lines = [
+        entry("user", "Start", origin={"kind": "human"}, cwd="C:/work/shop"),
+        entry("assistant", [{"type": "text", "text": "ok"}], cwd="C:/work/shop/.worktrees/fix"),
+    ]
+    path = write_session(tmp_path, lines)  # stored under C--work-shop
+    assert cs.ClaudeSessions(tmp_path).summary(path).folder == "C:/work/shop"
+
+
+def test_unusual_lines_duplicates_and_huge_lines_do_not_break_anything(tmp_path, monkeypatch):
+    write_session(tmp_path, [*session_lines(), {"type": "system", "message": "plain text"}])
+    sessions = cs.ClaudeSessions(tmp_path)
+    assert sessions.summary(sessions.find(SID)) is not None and sessions.detail(SID) is not None
+    copy = write_session(tmp_path, session_lines()[:3], slug="C--copy-of-shop")  # the same id in another folder
+    assert [p for p in sessions.files() if p.stem == SID] == [copy] and sessions.find(SID) == copy
+    monkeypatch.setattr(cs, "PAGE_TAIL_BYTES", 50)
+    huge = cs.ClaudeSessions(tmp_path)
+    write_session(tmp_path, [entry("user", "x" * 500, origin={"kind": "human"})], slug="C--copy-of-shop")
+    assert huge.detail(SID)["items"][0]["kind"] == "prompt"  # the newest line stays, however large
+
+
+def test_requests_keep_their_numbers_in_steps_and_on_the_map(tmp_path):
+    write_session(tmp_path, session_lines())
+    sessions = cs.ClaudeSessions(tmp_path)
+    prompts = [i for i in sessions.detail(SID)["items"] if i["kind"] == "prompt"]
+    assert [p["number"] for p in prompts] == [1, 2]
+    turns, cut = cs._read_turns(session_lines()[3:], first=5)  # read from the middle of a request
+    assert cut and [(t["index"], t.get("earlier", False)) for t in turns] == [(4, True), (5, False)]
+
+
+def test_steps_name_files_from_the_sessions_folder():
+    from pae.claude_sessions import shown_path, tool_summary
+
+    assert shown_path("C:\\code\\shop\\src\\app.py", "C:\\code\\shop") == "src/app.py"
+    assert shown_path("c:/Code/Shop/src/app.py", "C:\\code\\shop\\") == "src/app.py"
+    assert shown_path("C:\\code\\shopping\\a.py", "C:\\code\\shop") == "C:\\code\\shopping\\a.py"
+    assert shown_path("D:\\notes.md", None) == "D:\\notes.md"
+    assert tool_summary("Edit", {"file_path": "C:\\code\\shop\\app.py"}, "C:\\code\\shop") == "Edit app.py"
