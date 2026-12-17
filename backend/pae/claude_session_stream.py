@@ -15,13 +15,16 @@ import logging
 import time
 from pathlib import Path
 
-from pae.claude_sessions import WORKING_S, ClaudeSessions
+from pae.claude_sessions import THINKING_S, WAITING_S, WORKING_S, ClaudeSessions
 
 log = logging.getLogger("pae.claude_session_stream")
 
 POLL_S = 0.05  # how often the active files are checked
 SCAN_S = 2.0  # how often the folder is listed (new sessions, sessions waking up)
-HOT_S = 15 * 60  # a file changed in the last 15 minutes is checked at POLL_S
+HOT_S = WAITING_S + 5 * 60  # a file changed this recently is checked at POLL_S (past the last QUIET_S)
+#: How long after its last write a session may stop working with nothing written (see claude_sessions.session_status):
+#: the pages are told at each, since no write tells them.
+QUIET_S = (WORKING_S, THINKING_S, WAITING_S)
 QUEUE_SIZE = 200
 
 
@@ -60,7 +63,7 @@ class SessionStream:
     async def _watch(self) -> None:
         known: dict[Path, tuple[int, int]] = {}
         hot: set[Path] = set()
-        quiet: set[Path] = set()  # files already announced as gone quiet (the session stops working)
+        quiet: dict[Path, int] = {}  # how many of QUIET_S each file has been announced quiet for
         last_scan = 0.0
         first = True
         try:
@@ -90,7 +93,7 @@ class SessionStream:
                     before = known.get(path)
                     if before != key:
                         known[path] = key
-                        quiet.discard(path)
+                        quiet.pop(path, None)
                         self._publish(
                             {
                                 "session_id": path.stem,
@@ -99,14 +102,14 @@ class SessionStream:
                                 "written_at_ms": stat.st_mtime_ns // 1_000_000,  # to measure the delay
                             }
                         )
-                    elif path not in quiet and time.time() - stat.st_mtime > WORKING_S:
-                        # A session stops working when its file has been quiet this long: nothing is written then,
+                    elif (told := quiet.get(path, 0)) < len(QUIET_S) and time.time() - stat.st_mtime > QUIET_S[told]:
+                        # A session can stop working when its file has been quiet this long: nothing is written then,
                         # so this note is what tells the pages at once (its status, the live list, the badge).
-                        quiet.add(path)
+                        quiet[path] = told + 1
                         self._publish({"session_id": path.stem, "size": stat.st_size, "new": False, "quiet": True})
                     elif time.time() - stat.st_mtime > HOT_S:
                         hot.discard(path)
-                        quiet.discard(path)
+                        quiet.pop(path, None)
                 await asyncio.sleep(self.poll_s)
         except asyncio.CancelledError:
             raise

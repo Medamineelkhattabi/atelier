@@ -206,6 +206,15 @@ async def test_the_sessions_route_files_them_under_atelier_projects(config, tmp_
             changes = (await client.get(f"/api/claude-sessions/{SID}/changes")).json()
             assert [f["path"] for f in changes["files"]] == ["app/login.py"]
             assert (await client.get("/api/claude-sessions/ffffffff-0000/changes")).status_code == 404
+
+            # A session started in another folder shows as working even while the page is narrowed to one project.
+            third = "3" * 8 + "-3333-4333-8333-" + "3" * 12
+            write_session(
+                sessions_dir, [entry("user", "Sort the pay files", origin={"kind": "human"}, cwd="D:/pay")], third
+            )
+            only_shop = (await client.get("/api/claude-sessions", params={"project_id": "shop"})).json()
+            assert [i["id"] for i in only_shop["items"]] == [SID]
+            assert {i["id"] for i in only_shop["live"]} == {SID, third}
     finally:
         await plat.stop()
 
@@ -279,7 +288,9 @@ def test_the_action_happening_now_is_live_on_the_map_and_in_the_list(tmp_path):
     sessions = cs.ClaudeSessions(tmp_path)
     summary = sessions.summary(path)
     assert summary.status == "working"
-    assert summary.activity == {"state": "tool", "text": "Ran npm run build", "since": "2026-12-16T10:09:00.000Z"}
+    assert summary.activity == {
+        "state": "tool", "text": "Ran npm run build", "since": "2026-12-16T10:09:00.000Z", "turn": None
+    }  # fmt: skip
     graph = sessions.graph(SID)
     nodes = {n["id"]: n for n in graph["nodes"]}
     live = nodes[f"task:{SID}:t2:a1"]
@@ -295,10 +306,12 @@ def test_the_action_happening_now_is_live_on_the_map_and_in_the_list(tmp_path):
 
 def test_what_a_session_is_doing_now():
     assert cs.current_activity(session_lines()) == {
-        "state": "answered", "text": "All green.", "since": "2026-12-16T10:06:00.000Z"
+        "state": "answered", "text": "All green.", "since": "2026-12-16T10:06:00.000Z", "turn": None
     }  # fmt: skip
     asked = [entry("user", "Go", origin={"kind": "human"}, at="2026-12-16T11:00:00.000Z")]
-    assert cs.current_activity(asked) == {"state": "thinking", "text": "Thinking", "since": "2026-12-16T11:00:00.000Z"}
+    assert cs.current_activity(asked) == {
+        "state": "thinking", "text": "Thinking", "since": "2026-12-16T11:00:00.000Z", "turn": "open"
+    }  # fmt: skip
     assert cs.current_activity([]) is None
 
 
@@ -543,6 +556,8 @@ def test_unusual_lines_duplicates_and_huge_lines_do_not_break_anything(tmp_path,
     sessions = cs.ClaudeSessions(tmp_path)
     assert sessions.summary(sessions.find(SID)) is not None and sessions.detail(SID) is not None
     copy = write_session(tmp_path, session_lines()[:3], slug="C--copy-of-shop")  # the same id in another folder
+    later = time.time() + 5  # newer for sure (two files written in the same clock tick share their time)
+    os.utime(copy, (later, later))
     assert [p for p in sessions.files() if p.stem == SID] == [copy] and sessions.find(SID) == copy
     monkeypatch.setattr(cs, "PAGE_TAIL_BYTES", 50)
     huge = cs.ClaudeSessions(tmp_path)
@@ -567,3 +582,61 @@ def test_steps_name_files_from_the_sessions_folder():
     assert shown_path("C:\\code\\shopping\\a.py", "C:\\code\\shop") == "C:\\code\\shopping\\a.py"
     assert shown_path("D:\\notes.md", None) == "D:\\notes.md"
     assert tool_summary("Edit", {"file_path": "C:\\code\\shop\\app.py"}, "C:\\code\\shop") == "Edit app.py"
+
+
+def ended(text: str = "Done.", **extra) -> dict:
+    return entry("assistant", [{"type": "text", "text": text}], message={"stop_reason": "end_turn"}, **extra)
+
+
+def at_work(tool_id: str = "b1") -> dict:
+    use = [{"type": "tool_use", "id": tool_id, "name": "Bash", "input": {"command": "pytest"}}]
+    return entry("assistant", use, message={"stop_reason": "tool_use"})
+
+
+def quiet_for(path: Path, seconds: float) -> Path:
+    when = time.time() - seconds
+    os.utime(path, (when, when))
+    return path
+
+
+def status_of(tmp_path: Path, lines: list[dict], quiet: float = 0) -> str:
+    return cs.ClaudeSessions(tmp_path).summary(quiet_for(write_session(tmp_path, lines), quiet)).status
+
+
+def test_a_session_stops_working_the_moment_its_request_is_answered(tmp_path):
+    ask = entry("user", "Fix the login", origin={"kind": "human"})
+    answer = ended("Fixed and committed.")
+    hook = {"type": "system", "subtype": "stop_hook_summary", "timestamp": "2026-12-16T10:00:05.000Z"}
+    note = {"type": "custom-title", "customTitle": "Login fix", "sessionId": SID}
+    assert status_of(tmp_path, [ask, at_work(), answer, hook, note]) == "idle"  # written just now, but finished
+
+    # Until then it works, even with nothing written for minutes (the model thinking, a long command).
+    result = entry("user", [{"type": "tool_result", "tool_use_id": "b1", "content": "ok"}])
+    assert status_of(tmp_path, [ask], quiet=300) == "working"
+    assert status_of(tmp_path, [ask, at_work(), result], quiet=300) == "working"
+    assert status_of(tmp_path, [ask, at_work()], quiet=20 * 60) == "working"  # a command or a permission prompt
+    # Past those limits Claude Code was most likely closed in the middle.
+    assert status_of(tmp_path, [ask], quiet=cs.THINKING_S + 60) == "idle"
+    assert status_of(tmp_path, [ask, at_work()], quiet=cs.WAITING_S + 60) == "idle"
+
+    # A new request after an answer: at work again.
+    assert status_of(tmp_path, [ask, answer, entry("user", "Now push it", origin={"kind": "human"})]) == "working"
+
+
+def test_a_stopped_request_or_a_command_of_its_own_leaves_the_session_idle(tmp_path):
+    ask = entry("user", "Refactor everything", origin={"kind": "human"})
+    stopped = entry("user", [{"type": "text", "text": "[Request interrupted by user for tool use]"}])
+    assert status_of(tmp_path, [ask, at_work(), stopped]) == "idle"
+    command = entry("user", "<command-name>/cost</command-name>")
+    output = entry("user", "<local-command-stdout>Total cost: $0.00</local-command-stdout>")
+    assert status_of(tmp_path, [ask, ended(), command, output]) == "idle"
+    meta = entry("user", "Caveat: the messages below were generated by the user", isMeta=True)
+    assert status_of(tmp_path, [ask, ended(), meta]) == "idle"  # injected context is not a request
+    helper = {**ended("helper done"), "isSidechain": True}
+    assert status_of(tmp_path, [ask, at_work(), helper]) == "working"  # a helper finishing is not the request
+
+
+def test_older_files_without_stop_reasons_keep_the_time_rule(tmp_path):
+    lines = [entry("user", "Hello", origin={"kind": "human"}), entry("assistant", [{"type": "text", "text": "Hi"}])]
+    assert status_of(tmp_path, lines) == "working"
+    assert status_of(tmp_path, lines, quiet=cs.WORKING_S + 30) == "idle"

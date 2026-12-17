@@ -40,6 +40,9 @@ def _when(item: dict) -> float:
         return 0.0
 
 
+LIVE_MAX = 50  # sessions listed as working now, at most
+
+
 @router.get("/claude-sessions")
 def list_sessions(
     request: Request,
@@ -57,16 +60,20 @@ def list_sessions(
     items.sort(key=_when, reverse=True)
     items.sort(key=lambda item: item["status"] != "working")  # live sessions first (the sort keeps the order)
     working = sum(1 for item in items if item["status"] == "working")
-    if project_id:
-        items = [item for item in items if item["project_id"] == project_id]
     if q and q.strip():
         needle = q.strip().lower()
         fields = ("title", "folder", "first_prompt", "last_prompt", "project_name")
         items = [i for i in items if needle in " ".join(str(i[f] or "") for f in fields).lower()]
+    # The sessions at work now, in every project and folder: whatever the owner starts shows, even while the page
+    # is narrowed to one project.
+    live = [item for item in items if item["status"] == "working"][:LIVE_MAX]
+    if project_id:
+        items = [item for item in items if item["project_id"] == project_id]
     return {
         "items": items[offset : offset + limit],
         "total": len(items),
         "working": working,
+        "live": live,
         "available": sessions.available,
         "agent_name": (plat.settings.get("coding_agent.name") or "").strip(),
     }

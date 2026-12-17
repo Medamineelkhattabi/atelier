@@ -27,8 +27,14 @@ HEAD_BYTES = 128 * 1024
 TAIL_BYTES = 512 * 1024
 PAGE_TAIL_BYTES = 8 * 1024 * 1024  # a session page shows the newest part of a long session
 MAX_ITEMS = 400
-WORKING_S = 120  # activity in the last two minutes: the session is working
-WAITING_S = 30 * 60  # an action without its result keeps the session at work this long without a write
+WORKING_S = 120  # a file that says nothing of its turn (older Claude Code): working if written in the last 2 minutes
+THINKING_S = (
+    10 * 60
+)  # a request or a result not answered yet: working this long without a write (then most likely closed)
+WAITING_S = 30 * 60  # an action without its result (a long command, a permission prompt): working this long
+ENDED_TURN = {"end_turn", "stop_sequence", "max_tokens", "refusal"}  # the request's final answer was written
+OPEN_TURN = {"tool_use", "pause_turn"}  # the agent goes on after this message
+INTERRUPTED = "[Request interrupted by user"  # what Claude Code writes when the owner stops a request
 TEXT_LIMIT = 20_000
 OUTPUT_LIMIT = 4_000
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -215,11 +221,7 @@ class ClaudeSessions:
 
     @staticmethod
     def _with_status(summary: Summary, mtime: float) -> Summary:
-        quiet = datetime.now(UTC).timestamp() - mtime
-        # An action still waiting for its result (a long command, a permission prompt) writes nothing: the session is
-        # at work all the same, up to WAITING_S (past that, Claude Code was most likely closed in the middle).
-        waiting = (summary.activity or {}).get("state") == "tool" and quiet < WAITING_S
-        return Summary(**{**asdict(summary), "status": "working" if quiet < WORKING_S or waiting else "idle"})
+        return Summary(**{**asdict(summary), "status": session_status(summary.activity, mtime)})
 
     def find(self, session_id: str) -> Path | None:
         if not SESSION_ID.match(session_id or "") or not self.available:
@@ -380,6 +382,52 @@ def _scan(head: list[dict], tail: list[dict]) -> dict:
     return found
 
 
+def session_status(activity: dict | None, mtime: float, now: float | None = None) -> str:
+    """ "working" while the session's last request is not finished, else "idle", from what the file says:
+
+    - its final answer was written, or the owner stopped it: idle at once, however recent the file;
+    - a request, a result or an action not answered yet: working, even with nothing written for a while (a long
+      command or a permission prompt up to WAITING_S, the model's thinking up to THINKING_S; past that, Claude Code
+      was most likely closed in the middle);
+    - a file that does not say (Claude Code versions that wrote no stop reason): working if written in the last
+      WORKING_S, or while an action waits for its result."""
+    quiet = (now if now is not None else datetime.now(UTC).timestamp()) - mtime
+    activity = activity or {}
+    turn, state = activity.get("turn"), activity.get("state")
+    if turn == "ended":
+        return "idle"
+    if turn == "open":
+        return "working" if quiet < (WAITING_S if state == "tool" else THINKING_S) else "idle"
+    return "working" if quiet < WORKING_S or (state == "tool" and quiet < WAITING_S) else "idle"
+
+
+def turn_state(entries: list[dict]) -> str | None:
+    """Whether the session's last request is finished: "ended" (its final answer was written, or it was stopped),
+    "open" (a request, a result or an action not answered yet), or None when the file does not say."""
+    for entry in reversed(entries):
+        if entry.get("isSidechain") or entry.get("isMeta") or entry.get("isCompactSummary"):
+            continue  # a helper's own work, injected context, a summary of earlier messages: not the request's state
+        kind = entry.get("type")
+        message = _message(entry)
+        if kind == "assistant":
+            reason = message.get("stop_reason")
+            return "ended" if reason in ENDED_TURN else "open" if reason in OPEN_TURN else None
+        if kind != "user":
+            continue  # notes Claude Code adds around the conversation (titles, hooks, requests to the model…)
+        content = message.get("content")
+        if isinstance(content, list):
+            if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                return "open"  # a result: the agent goes on
+            content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        text = content.strip() if isinstance(content, str) else ""
+        if not text:
+            continue
+        if text.startswith(INTERRUPTED) or text.startswith(("<local-command-stdout>", "<local-command-stderr>")):
+            return "ended"  # stopped by the owner, or a command of Claude Code's own that asks nothing of the model
+        return "open"  # a request (typed, a slash command, a notice the agent answers)
+    return None
+
+
 def current_activity(entries: list[dict]) -> dict | None:
     """What the session is doing at the end of these entries, as Claude Code's own status line would say it: an
     action still waiting for its result, thinking after a request or a result, or its last answer."""
@@ -411,10 +459,11 @@ def current_activity(entries: list[dict]) -> dict | None:
             elif entry.get("type") == "user" and kind == "tool_result":
                 pending.pop(str(block.get("tool_use_id")), None)
                 last = ("thinking", "Thinking", at)
-    if pending:
+    turn = turn_state(entries)
+    if pending and turn != "ended":
         text, since = list(pending.values())[-1]
-        return {"state": "tool", "text": text, "since": since}
-    return {"state": last[0], "text": last[1], "since": last[2]} if last else None
+        return {"state": "tool", "text": text, "since": since, "turn": turn}
+    return {"state": last[0], "text": last[1], "since": last[2], "turn": turn} if last else None
 
 
 def _redact_activity(activity: dict | None, redact) -> dict | None:

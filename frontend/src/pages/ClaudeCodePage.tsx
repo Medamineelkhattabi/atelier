@@ -74,8 +74,10 @@ export function ClaudeCodePage() {
   const first = sessions.data?.pages[0];
   const total = first?.total ?? 0;
   const now = useNow(15_000);
-  // Working sessions once, under "Live now"; the others by project or folder (the API sends them newest first).
-  const live = useMemo(() => items.filter((session) => session.status === 'working'), [items]);
+  // Working sessions once, under "Live now", from every project even while the page shows one (whatever the owner
+  // starts always shows); the others by project or folder (the API sends them newest first).
+  const live = useMemo(() => first?.live ?? items.filter((session) => session.status === 'working'), [first, items]);
+  const liveElsewhere = !!projectId && live.some((session) => session.project_id !== projectId);
   const groups = useMemo(() => groupSessions(items.filter((session) => session.status !== 'working')), [items]);
 
   return (
@@ -108,7 +110,7 @@ export function ClaudeCodePage() {
           <Box>
             <EmptyState icon={<SquareTerminal className="h-5 w-5" aria-hidden />} title="Your coding agent's sessions folder was not found on this PC." />
           </Box>
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && live.length === 0 ? (
           <Box>
             {q ? (
               <EmptyState
@@ -135,7 +137,7 @@ export function ClaudeCodePage() {
               {total === 1 ? '1 session' : `${total} sessions`}
               {items.length < total && `, showing the newest ${items.length}`}
             </p>
-            {live.length > 0 && <SessionSection title="Live now" sessions={live} now={now} />}
+            {live.length > 0 && <SessionSection title={liveElsewhere ? 'Live now, in all projects' : 'Live now'} sessions={live} now={now} />}
             {groups.map((group) => (
               <SessionSection key={group.name} title={group.name} sessions={group.sessions} now={now} />
             ))}

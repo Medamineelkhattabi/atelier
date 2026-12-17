@@ -198,6 +198,28 @@ describe('Personal coding agent: sessions', () => {
   });
 });
 
+describe('Personal coding agent: sessions working in other projects', () => {
+  it('shows every session at work, even while the page shows one project', async () => {
+    const pay = claudeSession('p1', 'Sort the pay files', { status: 'working', project_id: null, folder: 'C:\\work\\pay', group: 'pay' });
+    const alpha = claudeSession('a1', 'Fix the login bug', { status: 'working', project_id: 'alpha', project_name: 'Alpha' });
+    setup([claudeSession('a2', 'Add a CSV export', { project_id: 'alpha', project_name: 'Alpha' })], {
+      route: '/coding-agent?project=alpha',
+      extra: { live: [pay, alpha] },
+    });
+    const live = await screen.findByRole('region', { name: 'Live now, in all projects' });
+    expect(within(live).getAllByRole('link').map((link) => link.textContent)).toEqual(['Sort the pay files', 'Fix the login bug']);
+    expect(within(screen.getByRole('region', { name: 'Alpha' })).getAllByRole('link').map((link) => link.textContent)).toEqual(['Add a CSV export']);
+  });
+
+  it('shows them even when the selected project has no session', async () => {
+    const pay = claudeSession('p1', 'Sort the pay files', { status: 'working', project_id: null, folder: 'C:\\work\\pay' });
+    setup([], { route: '/coding-agent?project=alpha', extra: { live: [pay] } });
+    const live = await screen.findByRole('region', { name: 'Live now, in all projects' });
+    expect(within(live).getByRole('link')).toHaveTextContent('Sort the pay files');
+    expect(screen.queryByText('No session yet.')).not.toBeInTheDocument();
+  });
+});
+
 describe("Personal coding agent: the agent's names", () => {
   function renderNav(agentName: string) {
     mockFetch({

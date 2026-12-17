@@ -2,6 +2,11 @@
 
 ## 2026-12-17
 
+- **"Working" means working.** A session is working while its last request is not finished, read from the session
+  itself: it stops being "Live" the moment its final answer is written or you stop it, and stays live through a
+  long command, a permission prompt or a long think (before, any write in the last two minutes counted).
+- **Every live session shows.** "Live now" lists the sessions at work in every project and folder, even while the
+  page is narrowed to one project.
 - **See exactly what your coding agent changed.** A session's new **Changes** view shows every edit to every file as
   a diff (removed lines in red, added in green), by file, with the request it was made for, when, and whether it
   applied. Steps open an edit as its diff and a command like a terminal; each request starts with a one-line summary

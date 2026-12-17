@@ -1000,6 +1000,8 @@ export interface ClaudeSessionActivity {
   text: string;
   /** When this activity started. */
   since: string | null;
+  /** Whether its last request is finished (ended) or not (open); null when the file does not say. */
+  turn?: 'ended' | 'open' | null;
 }
 
 export interface ClaudeSessionList {
@@ -1008,6 +1010,8 @@ export interface ClaudeSessionList {
   total: number;
   /** Sessions with status "working" (filters ignored). */
   working: number;
+  /** The sessions working now in every project and folder (the search applies, the project filter does not). */
+  live?: ClaudeSession[];
   /** false when Claude Code's sessions folder does not exist on this PC. */
   available: boolean;
   /** The coding agent's name the owner chose (setting `coding_agent.name`); "" when not set. */

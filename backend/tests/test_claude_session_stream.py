@@ -70,7 +70,7 @@ async def test_the_watcher_runs_only_while_a_page_listens(tmp_path):
 async def test_the_pages_are_told_when_a_session_stops_working(tmp_path, monkeypatch):
     import pae.claude_session_stream as watcher
 
-    monkeypatch.setattr(watcher, "WORKING_S", 0.3)
+    monkeypatch.setattr(watcher, "QUIET_S", (0.3,))
     path = tmp_path / "C--work" / f"{SID}.jsonl"
     path.parent.mkdir(parents=True)
     path.write_text(line("first"), encoding="utf-8")
